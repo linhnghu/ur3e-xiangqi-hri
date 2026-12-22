@@ -1,0 +1,744 @@
+"""Tests for audit improvements: engine persistence, fallback, NLP, vision, and blended arm control."""
+
+import asyncio
+import json
+import sys
+from concurrent.futures import Future
+from dataclasses import replace
+from pathlib import Path
+from time import monotonic
+from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock, patch
+
+import numpy as np
+import pytest
+
+from hri_caro.gemini_key import load_gemini_key
+from hri_face_voice.face import ExpressionClassifier, select_primary_face
+from hri_xiangqi.adaptation import INITIAL_ELO, load_profile, save_profile
+from hri_xiangqi.arm import SimArm
+from hri_xiangqi.coach import (
+    board_context,
+    explain_illegal,
+    opening_name,
+    player_appraisal,
+    story_summary,
+)
+from hri_xiangqi.dialogue import introduction, offline_small_talk
+from hri_xiangqi.game import _ENGINE, Game, evaluate, position_command
+from hri_xiangqi.layout import (
+    CLEAR,
+    HEIGHT,
+    JOINTS,
+    PARK,
+    SITES,
+    SURFACE,
+    TILES,
+    TOUCH,
+    joints,
+    trajectory_profile,
+)
+from hri_xiangqi.match import Match
+from hri_xiangqi.model import make_meshes
+from hri_xiangqi.speech import classify
+from hri_xiangqi.vision import (
+    BoardVision,
+    default_projection,
+    fit_homography,
+    infer_red_move,
+)
+
+
+def test_history_aware_position_command_and_persistent_engine_reuse():
+    g = Game()
+    assert position_command(g.fen) == f'position fen {g.fen}'
+    g.commit(g.plan('H3E3'))
+    g.commit(g.plan('B10C8'))
+    cmd = position_command(g.fen)
+    assert cmd.endswith('moves h3e3 b10c8')
+
+    scores_1 = evaluate(g.fen, g.legal[:4], 1400)
+    pid_1 = _ENGINE._proc.pid
+    assert pid_1 > 0 and len(scores_1) == 4
+
+    scores_2 = evaluate(g.fen, g.legal[:4], 1400)
+    assert _ENGINE._proc.pid == pid_1 and len(scores_2) == 4
+
+    # Simulate unexpected engine crash and confirm transparent recovery.
+    _ENGINE._proc.kill()
+    _ENGINE._proc.wait(timeout=1)
+    scores_3 = evaluate(g.fen, g.legal[:3], 1200)
+    assert _ENGINE._proc.pid != pid_1 and len(scores_3) == 3
+
+
+def test_live_controller_single_option_fast_path():
+    scripts_dir = str(Path(__file__).resolve().parents[2] / 'hri_caro/scripts')
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    pytest.importorskip('google.genai')
+    import live_controller
+
+    api = Mock()
+    chosen = asyncio.run(
+        live_controller.select_move(
+            api,
+            'gemini-4-live',
+            {'variant': 'xiangqi', 'options': [{'id': 1, 'move': 'B10C8'}]},
+        )
+    )
+    assert chosen == 1
+    api.live.connect.assert_not_called()
+
+
+def test_gemini_live_fallback_keeps_game_moving_on_disconnect_or_double_timeout():
+    m = Match()
+    m.pool.submit = lambda fn, fen, legal, level: _immediate(
+        [(mv, -10 * i) for i, mv in enumerate(legal)] if fn is evaluate else list(legal[:2])
+    )
+    try:
+        # Case 1: Live is completely disconnected -> falls back immediately to local analysis.
+        m.hear('Pháo 2 bình 5')
+        m.tick()
+        assert len(m.game.history) == 2
+        assert m.provider == 'local_fallback'
+
+        # Case 2: Live is connected, times out twice while board is unchanged -> falls back cleanly.
+        m.hear('Hoàn tác')
+        m.live.ready = True
+        m.live.send = Mock(return_value=True)
+        m.hear('E4E5')
+        m.tick()
+        m.choice.set_exception(TimeoutError('slow 1'))
+        m.tick()
+        assert m.retried and m.choice is not None
+        m.choice.set_exception(TimeoutError('slow 2'))
+        m.tick()
+        assert not m.failed and len(m.game.history) == 2
+        assert m.provider == 'local_fallback'
+    finally:
+        m.close()
+
+
+def _immediate(value):
+    fut = Future()
+    fut.set_result(value)
+    return fut
+
+
+def test_multi_face_selection_and_focused_gaze_sad_guard():
+    # Primary player near center (110x110), spectator standing behind in corner (45x45).
+    player = np.array([105, 95, 110, 110] + [0] * 11, dtype=np.float32)
+    spectator = np.array([10, 15, 45, 45] + [0] * 11, dtype=np.float32)
+    tiny_noise = np.array([150, 150, 15, 15] + [0] * 11, dtype=np.float32)
+    faces = np.vstack([spectator, player, tiny_noise])
+    chosen = select_primary_face(faces, 320, 240)
+    assert chosen is not None and float(chosen[2]) == 110.0
+
+    clf = ExpressionClassifier.__new__(ExpressionClassifier)
+    clf.min_confidence = 0.45
+    # Focused chess face where sad (0.49) barely edges out neutral (0.45) -> neutral.
+    probs_focused = np.array([0.01, 0.01, 0.01, 0.02, 0.45, 0.49, 0.01], dtype=np.float32)
+    assert clf.classify_probabilities(probs_focused) == 'binh_thuong'
+    # Genuine sad expression -> sad.
+    probs_sad = np.array([0.02, 0.01, 0.02, 0.02, 0.18, 0.73, 0.02], dtype=np.float32)
+    assert clf.classify_probabilities(probs_sad) == 'buon'
+
+
+def test_profile_persistence_across_games_and_sessions(tmp_path):
+    profile = tmp_path / 'profile.json'
+    assert load_profile(profile)['player_elo'] == INITIAL_ELO
+
+    m1 = Match(offline=True, profile_path=profile)
+    m1.pool.submit = lambda fn, fen, legal, level: _immediate(
+        [('H3E3', 80), ('B3E3', 75), ('I1I2', -220)] if fn is evaluate else [legal[0]]
+    )
+    try:
+        m1.hear('Mình tên Linh')
+        m1.play('H3E3')
+        m1.tick()
+        earned = m1.context['player_elo']
+        assert earned > INITIAL_ELO
+        m1.hear('Đầu hàng')
+        m1.hear('Ván mới')
+        # Earned Elo carries over into the new game when profile persistence is enabled.
+        assert m1.context['player_elo'] == earned
+    finally:
+        m1.close()
+
+    # Reloading in a brand-new Match session restores name and rating.
+    m2 = Match(offline=True, profile_path=profile)
+    try:
+        assert m2.dialogue.name == 'Linh'
+        assert m2.context['player_elo'] == earned
+    finally:
+        m2.close()
+    save_profile(profile, player_elo=9999, rated_moves=-3, name='  Minh  ', solved=4)
+    reloaded = load_profile(profile)
+    assert reloaded == {'name': 'Minh', 'player_elo': 2600, 'rated_moves': 0, 'solved': 4}
+
+
+@pytest.mark.parametrize(
+    ('utterance', 'expected'),
+    [
+        ('tuong 3 tien 5', 'G1E3'),
+        ('tuong 5 tien 1', 'E1E2'),
+        ('tuong G1 sang E3', 'G1E3'),
+        ('tuong E1 sang E2', 'E1E2'),
+        ('Chuyển tốt từ E tư sang E năm', 'E4E5'),
+        ('tu e tu sang e5', 'E4E5'),
+        ('E tư tiến E năm', 'E4E5'),
+        ('Chuyển xe từ A1 sang A2', 'A1A2'),
+    ],
+)
+def test_vietnamese_unaccented_tuong_and_rank_four_parsing(utterance, expected):
+    assert classify(utterance, Game()) == ('move', expected)
+
+
+def test_tandem_front_rear_traditional_notation():
+    with patch('hri_xiangqi.game.INITIAL', '4k4/9/9/9/4P4/9/9/7R1/9/4K2R1 w - - 0 1'):
+        g = Game()
+        for phrase in ('Tiền Xe bình 5', 'Xe trước bình 5', 'tiền xe 2 bình 5'):
+            assert classify(phrase, g) == ('move', 'H3E3')
+        for phrase in ('Hậu Xe tiến 1', 'Xe sau tiến 1', 'xe sau tien 1'):
+            assert classify(phrase, g) == ('move', 'H1H2')
+
+
+def test_gemini_key_env_fallback(monkeypatch):
+    monkeypatch.setattr('hri_caro.gemini_key._store', Mock(side_effect=RuntimeError('no dbus')))
+    monkeypatch.setenv('GEMINI_API_KEY', 'AIzaSyDummyTestKey123')
+    assert load_gemini_key() == 'AIzaSyDummyTestKey123'
+
+
+def test_blended_quintic_trajectory_profile_and_calibrated_dh():
+    start_nom = joints(*PARK)
+    drifted = tuple(q + 0.015 for q in start_nom)
+    waypoints = [PARK, (*SITES['H3'], CLEAR), (*SITES['E3'], CLEAR), (*SITES['E3'], TOUCH)]
+    prof = trajectory_profile(waypoints, 1.25, start_joints=drifted)
+    assert len(prof) > 20
+    q0, v0, a0, t0 = prof[0]
+    qf, vf, af, tf = prof[-1]
+    assert t0 == 0.0 and tf > 0.2
+    assert q0 == pytest.approx(drifted)
+    assert qf == pytest.approx(joints(*SITES['E3'], TOUCH))
+    assert v0 == (0.0,) * 6 and vf == (0.0,) * 6
+    assert a0 == (0.0,) * 6 and af == (0.0,) * 6
+    assert max(abs(x) for _, vel, _, _ in prof for x in vel) < 2.71
+
+    custom_q = joints(*PARK, dh={'tool': 0.125})
+    assert custom_q != start_nom
+    with pytest.raises(ValueError):
+        joints(0.05, 0.0, CLEAR)
+
+
+def test_cjk_mesh_generation_works_with_fallback_font(tmp_path):
+    with patch('hri_xiangqi.model.FALLBACK_FONTS', (('/nonexistent/font.ttc', 0),)):
+        make_meshes(tmp_path)
+    assert (tmp_path / 'R.stl').stat().st_size > 84
+
+
+def test_sim_arm_joint_feedback_grasp_retry_and_recovery(monkeypatch):
+    monkeypatch.setenv('ROS_LOCALHOST_ONLY', '1')
+    monkeypatch.delenv('ROS_DISCOVERY_SERVER', raising=False)
+
+    node = MagicMock()
+    action_client = MagicMock()
+    action_client.server_is_ready.return_value = True
+
+    with patch('rclpy.action.ActionClient', return_value=action_client):
+        arm = SimArm(node, 1.25)
+
+    arm.valve.get_subscription_count.return_value = 1
+    positions = {k: k for k in TILES}
+    arm.observe_joints(SimpleNamespace(name=JOINTS, position=list(joints(*PARK))))
+    assert arm.actual_joints == pytest.approx(joints(*PARK))
+
+    # Simulate transient error and verify recover() restores readiness when board is intact.
+    scene = {
+        't': 1.0,
+        'held': '',
+        'ack': '',
+        'tip': list(PARK),
+        'pieces': {k: [*SITES[k], SURFACE + HEIGHT / 2, 1.0] for k in TILES},
+    }
+    arm.scene = scene
+    arm.seen = 1e12
+    arm.error = 'Lỗi tạm thời'
+    with patch('hri_xiangqi.arm.monotonic', return_value=1e12):
+        assert arm.recover(positions)
+        assert arm.error is None and arm.ready(positions)
+
+
+def test_overhead_board_vision_occupancy_move_detection_and_homography():
+    vision = BoardVision()
+    proj = default_projection()
+    assert len(proj) == 122  # All 90 intersections + 32 rack slots fit inside 480x640!
+
+    def render_frame(positions, *, arm_occluding=False):
+        img = np.full((640, 480, 3), (232, 186, 120), dtype=np.uint8)
+        for tile, loc in positions.items():
+            if loc.startswith('@'):
+                continue
+            u, v, r = proj[loc]
+            yy, xx = np.ogrid[:640, :480]
+            mask = (xx - u) ** 2 + (yy - v) ** 2 <= r**2
+            ring = ((xx - u) ** 2 + (yy - v) ** 2 <= (0.7 * r) ** 2) & (
+                (xx - u) ** 2 + (yy - v) ** 2 >= (0.35 * r) ** 2
+            )
+            img[mask] = (255, 241, 202)
+            img[ring] = (178, 35, 35) if TILES[tile].isupper() else (29, 50, 64)
+        if arm_occluding:
+            u, v, r = proj['E5']
+            img[v - r : v + r, u - r : u + r] = (32, 199, 191)  # JADE suction ring
+        return img
+
+    g = Game()
+    snap0 = vision.analyze_rgb(render_frame(g.positions))
+    assert not snap0.occluded and snap0.red_count == 16 and snap0.black_count == 16
+    assert vision.matches_board(g.positions)
+
+    occluded_snap = vision.analyze_rgb(render_frame(g.positions, arm_occluding=True))
+    assert occluded_snap.occluded and not vision.matches_board(g.positions)
+
+    g.commit(g.plan('H3E3'))
+    snap1 = vision.analyze_rgb(render_frame(g.positions))
+    assert vision.matches_board(g.positions)
+    assert infer_red_move(snap0.cells, snap1.cells) == 'H3E3'
+
+    corners_xy = [SITES['A1'], SITES['I1'], SITES['I10'], SITES['A10']]
+    corners_uv = [(proj[c][0], proj[c][1]) for c in ('A1', 'I1', 'I10', 'A10')]
+    h_mat = fit_homography(corners_xy, corners_uv)
+    calibrated = BoardVision(homography=h_mat)
+    calibrated.analyze_rgb(render_frame(g.positions))
+    assert calibrated.matches_board(g.positions)
+
+
+def test_natural_introduction_variants_and_false_positive_guards():
+    assert introduction('Chào Mây, mình tên là Minh Anh') == 'Minh Anh'
+    assert introduction('Mình là Hoàng Nam') == 'Hoàng Nam'
+    assert introduction('Mình tên Nam, mới tập chơi.') == 'Nam'
+    assert introduction('Xin chào Mây, gọi mình là Bảo Châu nhé!') == 'Bảo Châu'
+    assert introduction('Mình đang buồn') is None
+    assert introduction('Mình là người mới tập chơi') is None
+
+
+def test_natural_commands_invitations_and_offline_small_talk():
+    g = Game()
+    assert classify('Đi nhầm rồi', g) == ('undo', None)
+    assert classify('Cho mình đi lại', g) == ('undo', None)
+    assert classify('Bí quá', g) == ('hint', None)
+    assert classify('Đi nước nào bây giờ', g) == ('hint', None)
+    assert offline_small_talk('Cảm ơn Mây nha')
+    assert offline_small_talk('Khó quá', 'Nam')
+    assert offline_small_talk('Xin chào', 'Minh Anh').startswith('Chào Minh Anh!')
+
+    m = Match(offline=True)
+    m.pool.submit = lambda fn, fen, legal, level: _immediate(list(legal))
+    try:
+        m.hear('Chào Mây!')
+        assert 'Chế độ cục bộ' not in m.dialogue.lines[-1][1]
+        m.started = m.last_conversation = monotonic() - 60
+        m.tick()
+        m.partner.note = replace(m.partner.note, when=monotonic() - 1)
+        m.tick()
+        m.hear('Chưa cần đâu')
+        assert not m.hint and not m.busy
+        m.dialogue.invitation = (m.command_version(), monotonic(), 'hint')
+        m.hear('Ừm')
+        m.tick()
+        assert m.hint is not None
+    finally:
+        m.close()
+
+
+def test_board_context_in_live_board_and_react_vs_announce():
+    m = Match(audio=True)
+    m.live.ready = True
+    m.live.audio = m.live.sound = True
+    m.live.send = Mock(return_value=True)
+    try:
+        ctx = board_context(m.game)
+        assert ctx['phase'] == 'khai cuộc'
+        packet = m.live.board()
+        assert packet['phase'] == 'khai cuộc' and packet['balance'] == ctx['balance']
+        assert len(json.dumps(packet, ensure_ascii=False).encode()) < 3900
+
+        # Spontaneously generated comments use react() so Gemini phrases them naturally.
+        m.comment('Mình lấy Tốt ở C4 bằng Pháo nhé.')
+        m.partner.note = replace(m.partner.note, when=monotonic() - 1)
+        m.tick()
+        assert m.live.send.call_args.args[0] == 'react'
+
+        # Exact text shown on screen (say) uses announce('recall').
+        m.live.reset_turn()
+        m.say('Mình đi rồi nhé.')
+        m.partner.note = replace(m.partner.note, when=monotonic() - 1)
+        m.tick()
+        assert m.live.send.call_args.args[0] == 'recall'
+
+        # Hint invitations also keep exact wording via announce('recall').
+        m.live.reset_turn()
+        m.comment('Mình gợi ý một nước nhé?', invitation='hint')
+        m.partner.note = replace(m.partner.note, when=monotonic() - 1)
+        m.tick()
+        assert m.live.send.call_args.args[0] == 'recall'
+    finally:
+        m.close()
+
+
+def _fen_game(fen):
+    """Build a Game whose materialized board/positions match a custom Xiangqi FEN."""
+    from hri_xiangqi.game import VARIANT, rules
+    from hri_xiangqi.layout import FILES
+
+    g = Game()
+    g.fen = fen
+    g.red = fen.split()[1] == 'w'
+    g.legal = tuple(m.upper() for m in rules.legal_moves(VARIANT, fen, []))
+    g.check = rules.gives_check(VARIANT, fen, [])
+    board = {}
+    for rank, row in zip(range(10, 0, -1), fen.split()[0].split('/')):
+        col = 0
+        for ch in row:
+            if ch.isdigit():
+                col += int(ch)
+            else:
+                board[f'{FILES[col]}{rank}'] = ch
+                col += 1
+    g.board = board
+    g.at = {cell: cell for cell in board}
+    return g
+
+
+def test_hri_opening_story_and_empathic_appraisal():
+    g = Game()
+    assert opening_name(g) == '' and story_summary(g) == ''
+    g.commit(g.plan('H3E3'))
+    assert opening_name(g) == 'Pháo đầu'
+    assert 'Pháo đầu' in story_summary(g)
+    # Turn 1 (len=1) stays silent so it doesn't overlap opening reaction.
+    assert player_appraisal(g, None, 'binh_thuong') is None
+
+    g.commit(g.plan('H10G8'))
+    g.commit(g.plan('B3B10'))  # Red captures Black Knight (major piece) on turn 3
+    assert 'đổi quân mạnh 1-0' in story_summary(g)
+    app_cap = player_appraisal(g, None, 'binh_thuong')
+    assert app_cap and 'Mã' in app_cap and 'B10' in app_cap
+
+    # Brilliant move praise (no Elo/cp leak)
+    g.commit(g.plan('A10B10'))
+    g.commit(g.plan('H1G3'))
+    good = {'excluded': '', 'loss_cp': 0, 'challenge_elo': 1550, 'mate_swing': False}
+    app_good = player_appraisal(g, good, 'vui', role='coach')
+    assert app_good and 'Elo' not in app_good and 'cp' not in app_good.lower()
+
+    # Blunder with sad mood -> gentle encouragement, no Elo/cp leak
+    blunder = {'excluded': '', 'loss_cp': 320, 'challenge_elo': 1200, 'mate_swing': False}
+    app_sad = player_appraisal(g, blunder, 'buon', role='friend')
+    assert app_sad and 'mạo hiểm' in app_sad and 'Elo' not in app_sad
+
+    # Check reaction
+    gc = _fen_game('4k4/9/9/9/9/9/9/9/4R4/4K4 b - - 0 1')
+    gc.turns = [SimpleNamespace(move='E1E2', red=True, steps=(object(),))] * 3
+    assert gc.check
+    assert 'chiếu' in player_appraisal(gc, None, 'binh_thuong').lower()
+
+    # Verify story & role fit safely inside Live board JSON budget (<3900 bytes).
+    m = Match(audio=True)
+    try:
+        m.game = g
+        pkt = m.live.board()
+        assert pkt['role'] == 'friend' and 'Pháo đầu' in pkt['story']
+        assert len(json.dumps(pkt, ensure_ascii=False).encode()) < 3900
+    finally:
+        m.close()
+
+
+def test_hri_trust_repair_explain_illegal():
+    g = Game()
+    assert 'trống' in explain_illegal(g, 'E5E6')
+    assert 'quân Đen' in explain_illegal(g, 'E10E9')
+    assert 'quân Đỏ' in explain_illegal(g, 'A1B1')
+    assert 'chưa qua sông' in explain_illegal(g, 'E4D4')
+    assert 'ngòi' in explain_illegal(g, 'H3H8') or 'quân Đỏ' in explain_illegal(g, 'H3H8')
+    # Cannon capture with 0 screens (move H3 -> H7 where H7 has black pawn)
+    gc = _fen_game('3k5/9/9/7p1/9/9/9/7C1/9/4K4 w - - 0 1')
+    assert 'ngòi' in explain_illegal(gc, 'H3H7')
+    # Knight blocked leg (move H1 -> G3 when H2 is occupied)
+    gnb = _fen_game('3k5/9/9/9/9/9/9/9/7P1/4K2N1 w - - 0 1')
+    assert 'cản chân' in explain_illegal(gnb, 'H1G3')
+    # Elephant across river
+    gb = _fen_game('3k5/9/9/9/9/9/4B4/9/9/4K4 w - - 0 1')
+    assert 'qua sông' in explain_illegal(gb, 'E4C6')
+    # Facing check / in check
+    gk = _fen_game('4k4/9/9/9/9/9/9/4r4/9/4K3R w - - 0 1')
+    assert 'chiếu' in explain_illegal(gk, 'I1I2')
+    assert 'chưa hợp lệ' in explain_illegal(g, None)
+
+
+def test_hri_social_roles_adaptive_pacing_and_episodic_memory(tmp_path):
+    g = Game()
+    assert classify('Làm huấn luyện viên nhé', g) == ('role', 'coach')
+    assert classify('Làm thầy đi', g) == ('role', 'coach')
+    assert classify('Chơi kịch tính đi', g) == ('role', 'rival')
+    assert classify('Nói chuyện bình thường thôi', g) == ('role', 'friend')
+
+    profile = tmp_path / 'profile.json'
+    m = Match(offline=True, profile_path=profile)
+    m.pool.submit = lambda fn, fen, legal, level: _immediate(
+        [('H3E3', 80), ('B3E3', 75), ('I1I2', -220)] if fn is evaluate else [legal[0]]
+    )
+    try:
+        assert m.role == 'friend'
+        assert m.nudge_delay() == 55.0
+        m.think_times.extend([5.0, 6.0])
+        assert m.nudge_delay() == 30.0
+        m.think_times.clear()
+        m.think_times.extend([40.0, 45.0])
+        assert m.nudge_delay() == 75.0
+
+        m.hear('Làm huấn luyện viên nhé')
+        assert m.role == 'coach' and 'hướng dẫn' in m.tone()
+        m.hear('Chơi kịch tính đi')
+        assert m.role == 'rival' and 'đối thủ' in m.tone()
+
+        m.hear('Mình tên Minh')
+        m.play('H3E3')
+        m.tick()
+        assert m.last_opening == 'Pháo đầu'
+        m.hear('Đầu hàng')
+        assert m.profile_games == 1 and m.profile_losses == 1
+    finally:
+        m.close()
+
+    # Reopen session: episodic memory greets player referencing previous opening.
+    m2 = Match(offline=True, profile_path=profile)
+    try:
+        first_msg = m2.dialogue.lines[0][1]
+        assert 'Minh' in first_msg and 'Pháo đầu' in first_msg
+        saved = load_profile(profile)
+        assert saved['last_opening'] == 'Pháo đầu' and saved['games_played'] == 1
+        assert saved['losses'] == 1 and saved['wins'] == 0
+    finally:
+        m2.close()
+
+
+def test_visual_baseline_calibration_7class_and_head_pose():
+    from hri_face_voice.face import (
+        AWAY,
+        BaselineCalibrator,
+        ExpressionClassifier,
+        head_pose_engaged,
+    )
+
+    # Neutral resting face slightly skewed toward sad (~0.40 sad, ~0.48 neutral).
+    resting = np.array([0.02, 0.01, 0.01, 0.06, 0.48, 0.40, 0.02], dtype=np.float64)
+    cal = BaselineCalibrator(target_frames=18)
+    for _ in range(18):
+        assert not cal.ready
+        cal.observe(resting)
+    assert cal.ready and cal.sad_bias > 0.15
+
+    # Borderline sad resting frame should calibrate back to neutral.
+    borderline = np.array([0.02, 0.01, 0.01, 0.02, 0.40, 0.52, 0.02], dtype=np.float64)
+    clf = ExpressionClassifier.__new__(ExpressionClassifier)
+    clf.min_confidence = 0.45
+    clf.baseline = cal
+    assert clf.classify_probabilities(borderline) == 'binh_thuong'
+
+    # Genuine strong sadness stays 'buon'.
+    genuine_sad = np.array([0.02, 0.01, 0.01, 0.01, 0.12, 0.82, 0.01], dtype=np.float64)
+    assert clf.classify_probabilities(genuine_sad) == 'buon'
+
+    # Uncalibrated classifier maps angry (0) -> cang_thang, surprise (6) -> ngac_nhien,
+    # and guards borderline brow furrow near neutral.
+    raw_clf = ExpressionClassifier.__new__(ExpressionClassifier)
+    raw_clf.min_confidence = 0.45
+    angry = np.array([0.70, 0.02, 0.02, 0.02, 0.20, 0.02, 0.02], dtype=np.float64)
+    surprise = np.array([0.02, 0.02, 0.02, 0.06, 0.20, 0.02, 0.66], dtype=np.float64)
+    furrow = np.array([0.46, 0.02, 0.02, 0.02, 0.40, 0.04, 0.04], dtype=np.float64)
+    assert raw_clf.classify_probabilities(angry) == 'cang_thang'
+    assert raw_clf.classify_probabilities(surprise) == 'ngac_nhien'
+    assert raw_clf.classify_probabilities(furrow) == 'binh_thuong'
+
+    # Head pose yaw check from YuNet 5 landmarks: [x,y,w,h, rx,ry, lx,ly, nx,ny, ...]
+    facing = np.array([100, 80, 100, 100, 130, 110, 170, 110, 150, 130], dtype=np.float32)
+    turned = np.array([100, 80, 100, 100, 130, 110, 170, 110, 185, 130], dtype=np.float32)
+    tiny_eyes = np.array([0, 0, 10, 10, 5, 5, 6, 5, 9, 7], dtype=np.float32)
+    assert head_pose_engaged(facing)
+    assert not head_pose_engaged(turned)
+    assert head_pose_engaged(tiny_eyes)
+    assert AWAY == 'mat_tap_trung'
+
+
+def test_prosody_tracker_calibration_and_energy_scoring():
+    from hri_caro.playback import ProsodyTracker
+
+    def make_tone(amp, freq_hz=220, n_samples=640):
+        t = np.arange(n_samples, dtype=np.float32) / 16000.0
+        sig = amp * np.sin(2.0 * np.pi * freq_hz * t)
+        return np.clip(sig, -32768, 32767).astype('<i2').tobytes()
+
+    silence = bytes(1280)
+    tracker = ProsodyTracker()
+
+    # Pure silence emits nothing.
+    for _ in range(25):
+        assert tracker.feed(silence) is None
+
+    def feed_utterance(amp, freq_hz, speech_frames, pause_every=0):
+        out = None
+        for i in range(speech_frames):
+            # Vary amplitude slightly to mimic natural speech envelope.
+            mod = amp * (0.75 if pause_every and i % pause_every == 0 else 1.0)
+            frame = silence if (pause_every and i % pause_every == 0) else make_tone(mod, freq_hz)
+            out = tracker.feed(frame) or out
+        for _ in range(ProsodyTracker.END_SILENCE_FRAMES):
+            out = tracker.feed(silence) or out
+        return out
+
+    # First two utterances warm up baseline.
+    u1 = feed_utterance(1800, 220, 15)
+    u2 = feed_utterance(1900, 220, 15)
+    assert u1 is not None and not u1['calibrated']
+    assert u2 is not None and not u2['calibrated']
+
+    # Energetic, higher-pitch, continuous speech -> high score ('hao_hung').
+    excited = feed_utterance(4200, 380, 20)
+    assert excited is not None and excited['calibrated']
+    assert excited['score'] >= 65 and excited['tag'] == 'hao_hung'
+
+    # Quiet, lower, hesitant speech -> low score ('tram').
+    quiet = feed_utterance(750, 130, 22, pause_every=2)
+    assert quiet is not None and quiet['calibrated']
+    assert quiet['score'] <= 35 and quiet['tag'] == 'tram'
+
+
+def test_speech_sentiment_and_extended_mood_report():
+    from hri_xiangqi.adaptation import speech_sentiment
+    from hri_xiangqi.speech import mood_report
+
+    pos = speech_sentiment('Haha nước đó hay quá Mây ơi!')
+    assert pos is not None and pos[0] > 70 and pos[1] == 'hao_hung'
+    neg = speech_sentiment('Trời ơi bí quá, toang rồi!')
+    assert neg is not None and neg[0] < 30 and neg[1] == 'cang_thang'
+    tired = speech_sentiment('Mình hơi mệt rồi, mỏi mắt quá')
+    assert tired is not None and tired[1] == 'met'
+    bored = speech_sentiment('Ván này dễ quá, chán quá đi')
+    assert bored is not None and bored[1] == 'chan'
+    assert speech_sentiment('Pháo 2 bình 5') is None
+    assert speech_sentiment('Bạn có vui không?') is None
+
+    assert mood_report('Mình đang mệt quá') == 'met'
+    assert mood_report('Mây ơi, mình hơi căng thẳng') == 'cang_thang'
+    assert mood_report('Tôi đang chán') == 'chan'
+
+
+def test_multimodal_fusion_renormalization_and_contextual_thinking_time():
+    from hri_xiangqi.adaptation import MoodWindow, adapt
+
+    # Speech-only when camera has no signal -> renormalized weight 1.0.
+    w_speech = MoodWindow()
+    w_speech.add_speech(88, 48, 'hao_hung')
+    obs_s = w_speech.observe(50, 0)
+    assert obs_s['emotion_source'] == 'speech'
+    assert obs_s['emotion_score'] == 88
+    assert obs_s['channels']['speech']['weight'] == 1.0
+    assert obs_s['channels']['visual']['weight'] == 0.0
+    assert obs_s['affect_state'] == 'flow'
+
+    # All 4 channels active -> weights sum to ~1.0 and source is 'multimodal'.
+    w_all = MoodWindow()
+    for i in range(15):
+        w_all.add('vui', 50 - (14 - i) * 0.5)
+    w_all.add_speech(85, 48, 'hao_hung')
+    w_all.add_prosody(78, 49, 'hao_hung')
+    w_all.add_behavior('brilliant', 45)
+    obs_all = w_all.observe(50, 12, baseline_think=10.0)
+    assert obs_all['emotion_source'] == 'multimodal'
+    total_w = sum(ch['weight'] for ch in obs_all['channels'].values())
+    assert total_w == pytest.approx(1.0, abs=0.01)
+    assert obs_all['affect_state'] == 'flow' and obs_all['emotion_score'] >= 75
+
+    # Contextual thinking time: slow + strong/complex move = Flow (no penalty).
+    w_flow = MoodWindow()
+    obs_flow = w_flow.observe(
+        50,
+        30,
+        baseline_think=15.0,
+        last_grade={'excluded': '', 'loss_cp': 10, 'challenge_elo': 1550, 'mate_swing': False},
+    )
+    assert obs_flow['channels']['pacing']['active']
+    assert obs_flow['channels']['pacing']['score'] >= 65
+    assert obs_flow['affect_state'] == 'flow'
+
+    # Slow + blunder/hint = Frustrated.
+    w_frust = MoodWindow()
+    w_frust.add_behavior('hint', 45)
+    obs_frust = w_frust.observe(
+        50,
+        32,
+        baseline_think=15.0,
+        last_grade={'excluded': '', 'loss_cp': 260, 'challenge_elo': 1200, 'mate_swing': False},
+    )
+    assert obs_frust['channels']['pacing']['score'] <= 30
+    assert obs_frust['affect_state'] == 'frustrated'
+
+    # Fast + blunder = Bored -> adapt() nudges +100 when score is neutral.
+    w_bored = MoodWindow()
+    w_bored.add_behavior('fast_blunder', 45)
+    obs_bored = w_bored.observe(50, 3, baseline_think=12.0)
+    assert obs_bored['affect_state'] == 'bored'
+    neutral_bored = {**obs_bored, 'emotion_score': 50, 'expression_hint': 'binh_thuong'}
+    assert adapt(neutral_bored, None, 'auto')['emotion_delta'] == 100
+
+    # Tired with low score eases by at least -120.
+    tired_obs = {
+        **obs_bored,
+        'emotion_score': 42,
+        'expression_hint': 'binh_thuong',
+        'affect_state': 'tired',
+        'emotion_source': 'speech',
+    }
+    assert adapt(tired_obs, None, 'auto')['emotion_delta'] == -120
+
+
+def test_match_flow_adaptation_prosody_pipe_and_debug_dicts():
+    from hri_xiangqi.adaptation import MoodWindow
+    from hri_xiangqi.debug import AFFECT_STATES, REASONS, SOURCES
+
+    m = Match(offline=True)
+    m.pool.submit = lambda fn, fen, legal, level: _immediate(
+        [('H3E3', 80), ('B3E3', 75), ('I1I2', -220)] if fn is evaluate else [legal[0]]
+    )
+    try:
+        # Prosody event from live pipe feeds mood window cleanly.
+        m.live.event('prosody', {'score': 82, 'tag': 'hao_hung', 'calibrated': True})
+        assert len(m.mood.prosody_samples) == 1
+
+        # Explicit tired report slows nudges and adjusts tone without leaking Elo.
+        m.hear('Mình đang mệt quá')
+        assert m.observe()['affect_state'] == 'tired'
+        assert 'đỡ mệt' in m.tone()
+        assert m.nudge_delay() > 55.0
+
+        # Conversational boredom triggers playful tone and quiz invitation when idle.
+        m.report = None
+        m.mood = MoodWindow()
+        m.hear('Ván này dễ quá, chán quá')
+        assert m.observe()['affect_state'] == 'bored'
+        assert 'hóm hỉnh' in m.tone()
+        m.started = m.last_conversation = monotonic() - 60
+        m.tick()
+        assert m.partner.note is not None and m.partner.note.invitation == 'quiz'
+
+        # Verify zero Elo leaks in player-facing lines.
+        assert not any('Elo' in line for _, line in m.dialogue.lines)
+
+        # DebugView lookup tables cover all multimodal states and sources.
+        assert 'fused' in REASONS
+        for key in ('flow', 'frustrated', 'bored', 'tired', 'balanced'):
+            assert key in AFFECT_STATES
+        for key in ('camera', 'player', 'multimodal', 'speech', 'prosody', 'pacing', 'default'):
+            assert key in SOURCES
+    finally:
+        m.close()

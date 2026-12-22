@@ -1,0 +1,69 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Class: rviz_default_plugins/RobotModel
+      Name: UR3e
+      Enabled: true
+      Description Source: Topic
+      Description Topic:
+        Value: /robot_description
+        Depth: 1
+        Reliability Policy: Reliable
+        Durability Policy: Transient Local
+      Visual Enabled: true
+      Collision Enabled: false
+      Alpha: 1
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Board
+      Enabled: true
+      Topic:
+        Value: /xiangqi/table
+        Depth: 1
+        Reliability Policy: Reliable
+        Durability Policy: Transient Local
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Pieces
+      Enabled: true
+      Topic:
+        Value: /xiangqi/markers
+        Depth: 1
+        Reliability Policy: Reliable
+        Durability Policy: Transient Local
+    - Class: rviz_default_plugins/Image
+      Name: Camera
+      Enabled: true
+      Topic:
+        Value: /xiangqi/camera
+        Depth: 1
+        Reliability Policy: Best Effort
+        Durability Policy: Volatile
+      Transport Hint: raw
+  Enabled: true
+  Global Options:
+    Fixed Frame: world
+    Background Color: 211; 224; 224
+    Frame Rate: 40
+  Tools:
+    - Class: rviz_default_plugins/Interact
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/Select
+  Transformation:
+    Current:
+      Class: rviz_default_plugins/TF
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 0.32
+      Pitch: 0.32
+      Yaw: 5.74
+      Focal Point:
+        X: 0.232
+        Y: 0.226
+        Z: 0.142
+      Target Frame: world
+Window Geometry:
+  Width: 1270
+  Height: 820

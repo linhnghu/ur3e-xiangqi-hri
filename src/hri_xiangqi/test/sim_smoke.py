@@ -1,0 +1,59 @@
+"""Manual smoke test. Requires a fresh Gazebo world started with play:=false."""
+
+import os
+from time import monotonic
+
+import rclpy
+from rclpy.node import Node
+
+from hri_xiangqi.arm import SimArm
+from hri_xiangqi.match import Match
+
+
+def main():
+    assert os.getenv('ROS_DOMAIN_ID') == '154' and os.getenv('ROS_LOCALHOST_ONLY') == '1'
+    rclpy.init()
+    node = Node('xiangqi_sim_check')
+    arm = SimArm(node, 1.5)
+    game = Match(arm, offline=True)
+
+    def wait(callback, seconds=50):
+        end = monotonic() + seconds
+        while monotonic() < end:
+            rclpy.spin_once(node, timeout_sec=0.01)
+            game.tick()
+            if game.failed:
+                raise RuntimeError(game.feedback)
+            if callback():
+                return
+        raise TimeoutError(game.status)
+
+    try:
+        wait(lambda: game.ready, 25)
+        game.hear('Đố mình')
+        game.hear('B8')
+        game.hear('B10')
+        assert game.solved == 1 and not game.game.history and arm.task is None
+        game.hear('Đưa pháo vào giữa')
+        assert game.dialogue.options and arm.task is None
+        game.hear('Khoan đã')
+        game.hear('B3 sang B10')
+        game.hear('Robot đang làm gì?')
+        assert 'đang đi Pháo B3' in game.dialogue.lines[-1][1] and not game.game.history
+        wait(lambda: game.ready and len(game.game.history) == 2)
+        game.hear('Vừa rồi mình đi gì?')
+        assert 'Pháo B3 ăn ở B10' in game.dialogue.lines[-1][1]
+        assert game.positions['B10'] == '@B10' and game.provider == 'local'
+        game.hear('Hoàn tác')
+        wait(lambda: game.ready and not game.game.turns)
+        assert all(t == cell for t, cell in game.positions.items())
+        assert arm.ready(game.positions)
+        print('PASS · câu đố, hủy, hỏi khi đang gắp, ăn quân, đi Đen và hoàn tác đủ 32 quân.')
+    finally:
+        game.close()
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+if __name__ == '__main__':
+    main()

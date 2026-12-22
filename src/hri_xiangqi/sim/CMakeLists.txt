@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.16)
+project(xiangqi_suction)
+find_package(ignition-gazebo6 REQUIRED)
+add_library(xiangqi_suction SHARED suction.cpp)
+target_compile_features(xiangqi_suction PRIVATE cxx_std_17)
+target_link_libraries(xiangqi_suction PRIVATE ignition-gazebo6::ignition-gazebo6)

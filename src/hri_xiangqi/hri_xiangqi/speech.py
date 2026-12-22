@@ -1,0 +1,603 @@
+"""Only a complete and unambiguous player request can move a disc."""
+
+import re
+from concurrent.futures import Future
+from time import monotonic
+
+from hri_caro.live_session import LiveSession, Selection
+from hri_caro.player import (
+    ACTIONS,
+    DISCUSSION,
+    NUMBERS,
+    asks_last_move,
+    direct_reference,
+    level_request,
+    normalize,
+    reported_mood,
+)
+
+from .coach import board_context, reason, recall, story_summary
+from .game import CELL, PAIR, squares
+from .layout import NAMES
+
+PIECES = dict(zip(['xe', 'ma', 'tuong', 'si', 'voi', 'phao', 'tot', 'chot', 'soai'], 'RHKAECPPK'))
+DIRECTION = {'tien': '+', 'tan': '+', 'len': '+', 'binh': '=', 'ngang': '=', 'thoai': '-', 'lui': '-'}
+LETTERS = {
+    'a': 'A',
+    'b': 'B',
+    'be': 'B',
+    'c': 'C',
+    'xe': 'C',
+    'd': 'D',
+    'de': 'D',
+    'e': 'E',
+    'f': 'F',
+    'ep': 'F',
+    'g': 'G',
+    'gie': 'G',
+    'h': 'H',
+    'hat': 'H',
+    'i': 'I',
+}
+
+
+def text_form(text):
+    accented_four = re.sub(r'\btư\b', '4', text, flags=re.IGNORECASE)
+    raw = normalize(accented_four).rstrip('.,?!…')
+    raw = ' '.join({**NUMBERS, 'muoi': '10', 'tu': 'tu'}.get(w, w) for w in raw.split())
+    col_pat = r'a|be?|c|xe|de?|e|f|ep|g|gie|h|hat|i'
+    raw = re.sub(
+        rf'\b(?:o)?({col_pat}) tu\b(?! (?:o )?(?:{col_pat})(?:10|[1-9]|\b))',
+        lambda m: LETTERS[m[1]] + '4',
+        raw,
+    )
+    raw = re.sub(
+        rf'\b(?:o)?({col_pat}) ?(10|[1-9])\b',
+        lambda m: LETTERS[m[1]] + m[2],
+        raw,
+    )
+    return raw
+
+
+def coordinates(text):
+    raw = text_form(text)
+    raw = PAIR.sub(r'\1 \2', raw.upper())
+    return re.findall(rf'\b{CELL}\b', raw)
+
+
+def discussed(game, text):
+    cells = coordinates(text)
+    if not game.red or len(cells) != 2:
+        return ''
+    move = ''.join(cells)
+    if move not in game.legal:
+        return f'{move} chưa hợp lệ cho Đỏ.'
+    if move in ('H3E3', 'B3E3') and not game.turns:
+        return f'Pháo {cells[0]} sang E3 là Pháo đầu. Pháo vào trung lộ, cùng cột với Tướng đen.'
+    return game.plan(move).label.replace('→', 'sang') + '. ' + reason(game, move)
+
+
+def requested_piece(word, text):
+    if word == 'tuong' and re.search(r'\btượng\b', text.casefold()):
+        return 'E'
+    return PIECES.get(word)
+
+
+def requested_pieces(word, text, *, spoken=False):
+    """Return candidate WXF piece letters in priority order, resolving unaccented 'tuong'."""
+    if word != 'tuong':
+        kind = PIECES.get(word)
+        return (kind,) if kind else ()
+    lowered = text.casefold()
+    if re.search(r'\btượng\b', lowered):
+        return ('E', 'K') if spoken else ('E',)
+    if re.search(r'\btướng\b', lowered):
+        return ('K', 'E') if spoken else ('K',)
+    return ('E', 'K')
+
+
+def choice(choices):
+    if len(choices) > 1:
+        return 'which', tuple(sorted(choices))
+    return 'move', next(iter(choices), None)
+
+
+def choose_source(choices, raw):
+    """Resolve a short second turn only against the offered legal sources."""
+    side = re.fullmatch(r'(?:(?:di|con|quan|ben|o|chon|lay|cai) )*(trai|phai)', raw)
+    if side and len(choices) == 2 and choices[0][0] != choices[1][0]:
+        return 'move', choices[side[1] == 'phai']
+    cell = re.fullmatch(rf'(?:(?:con|quan|o|chon|lay) )*({CELL})', text_form(raw))
+    if cell and any(squares(m)[0] == cell[1] for m in choices):
+        return choice([m for m in choices if squares(m)[0] == cell[1]])
+
+
+def ask_source(game, choices):
+    cells = [squares(m)[0] for m in choices]
+    kind = NAMES[game.board[cells[0]]]
+    if len(cells) == 2 and cells[0][0] != cells[1][0]:
+        return f'Bạn chọn {kind} bên trái ở {cells[0]} hay bên phải ở {cells[1]}?'
+    return f'Bạn chọn {kind} ở ô nào, ' + ' hay '.join(cells) + '?'
+
+
+def sound_request(raw):
+    """Match a whole request so questions about the speaker do not toggle it."""
+    polite = re.fullmatch(r'(?:co the )?(.+) duoc khong|co the (.+) khong', raw)
+    if polite:
+        raw = polite[1] or polite[2]
+    if raw in ('noi qua loa', 'noi bang giong noi', 'tra loi bang giong noi', 'noi thanh tieng'):
+        return True
+    if raw in ('chi nhan tin', 'chi nhan tin thoi', 'chi tra loi bang chu', 'chi tra loi bang chu thoi'):
+        return False
+    request = re.fullmatch(
+        r'(bat|mo|tat)(?: lai)? (?:loa|tieng|am thanh|giong noi)'
+        r'(?: cua (?:may|ban))?(?: lai| len| lai len)?(?: di| nhe| nha| voi| nao)*',
+        raw,
+    )
+    if request:
+        return request[1] != 'tat'
+
+
+def mood_report(text):
+    """Accept a direct first-person statement, including a punctuated wake phrase."""
+    plain = re.sub(r'^may oi[.!…]*\s+', '', normalize(text))
+    cleaned = plain.rstrip('!.…')
+    if re.fullmatch(r'(?:toi|minh|to|em) (?:dang )?(?:cam thay |thay )?binh thuong', cleaned):
+        return 'binh_thuong'
+    if re.fullmatch(r'(?:toi|minh|to|em) (?:dang )?(?:cam thay |thay )?(?:hoi |rat )?met(?: qua| lam| roi)?', cleaned):
+        return 'met'
+    if re.fullmatch(
+        r'(?:toi|minh|to|em) (?:dang )?(?:cam thay |thay )?(?:hoi |rat )?cang thang(?: qua| lam| roi)?',
+        cleaned,
+    ):
+        return 'cang_thang'
+    if re.fullmatch(r'(?:toi|minh|to|em) (?:dang )?(?:cam thay |thay )?(?:hoi |rat )?chan(?: qua| lam| roi)?', cleaned):
+        return 'chan'
+    return reported_mood(plain)
+
+
+def classify(text, game, *, spoken=False, choices=()):
+    plain = normalize(text).rstrip('.,?!…')
+    # Live may punctuate the wake phrase as a separate sentence.
+    plain = re.sub(r'^may oi[.!?…]+\s*', 'may oi ', plain)
+    level = level_request(plain, '?' in text)
+    if level:
+        return level, None
+    raw = re.sub(r'^(?:(?:may oi|may|xin|hay|ban|lam on|nho ban|toi muon|minh muon) )+', '', plain)
+    raw = re.sub(r'\b(?:giup|cho|ho) (?:toi|minh)\b', '', raw)
+    raw = re.sub(r'(?: (?:di|nhe|nha|voi|luon))+$', '', raw.strip())
+    raw = ' '.join(raw.split())
+    if re.fullmatch(
+        r'(?:(?:xin|cho|lay|can) )?(?:(?:mot|1) )?(?:goi y|mach nuoc)(?: (?:mot |1 )?nuoc)?', raw
+    ) or raw in (
+        'minh nen di gi',
+        'minh nen di nuoc nao',
+        'minh nen bat dau tu dau nhi',
+        'goi y di nao',
+        'goi y minh mot nuoc',
+        'goi y cho minh mot nuoc',
+        'cho minh goi y voi',
+        'giup minh mot nuoc',
+        'co the goi y duoc khong',
+        'minh bi roi',
+        'bi qua',
+        'di nuoc nao bay gio',
+        'nen di con nao',
+    ):
+        return 'hint', None
+    if raw in (
+        'do minh',
+        'do toi',
+        'do co',
+        'do nua',
+        'ra cau do',
+        'cau khac',
+        'them cau nua',
+        'do tiep',
+        'do minh mot cau',
+        'cho minh mot cau do',
+        'mot cau do',
+    ):
+        return 'quiz', None
+    if raw in (
+        'thoi do',
+        'thoat cau do',
+        'dung do',
+        'quay lai van co',
+        'choi tiep',
+        'thoi khong do nua',
+    ):
+        return 'leave_quiz', None
+    if raw in ('dap an', 'xem dap an', 'bo qua', 'minh chiu', 'cho xem dap an'):
+        return 'reveal', None
+    if raw in ('it noi thoi', 'tat binh luan', 'yen lang mot chut', 'de minh suy nghi'):
+        return 'quiet', True
+    if raw in ('bat binh luan', 'noi chuyen tiep', 'binh luan tiep'):
+        return 'quiet', False
+    if raw in (
+        'lam huan luyen vien',
+        'lam thay',
+        'chi minh choi',
+        'vua choi vua chi minh',
+        'che do huong dan',
+        'huong dan minh choi',
+    ):
+        return 'role', 'coach'
+    if raw in (
+        'choi kich tinh',
+        'treu nhau chut cho vui',
+        'vai doi thu',
+        'che do doi thu',
+    ):
+        return 'role', 'rival'
+    if raw in (
+        'noi chuyen binh thuong',
+        'noi chuyen binh thuong thoi',
+        'vai ban be',
+        'choi kieu ban be',
+    ):
+        return 'role', 'friend'
+    sound = sound_request(raw)
+    if sound is not None:
+        return 'sound', sound
+    if raw in (
+        'loa dang bat khong',
+        'loa dang tat khong',
+        'loa dang bat hay tat',
+        'loa co bat khong',
+        'loa bat chua',
+        'loa dang bat a',
+        'loa dang tat a',
+    ):
+        return 'sound_status', None
+    if '?' in text or plain.startswith('tro chuyen '):
+        return 'chat', text
+    if direct_reference(raw.replace('nhu may goi y', 'nhu ban goi y')) or raw in (
+        'chot nuoc do',
+        'di theo goi y',
+        'choi nuoc vua goi y',
+    ):
+        return 'reference', None
+    if raw in ('thoi', 'thoi bo di', 'bo lenh', 'khoan', 'khoan da', 'huy'):
+        return 'cancel', None
+    if DISCUSSION.search(plain):
+        return 'chat', text
+    if choices:
+        selected = choose_source(choices, raw)
+        if selected:
+            return selected
+    if raw in (
+        'hoan tac',
+        'di lai',
+        'lui nuoc',
+        'di lai nuoc vua roi',
+        'rut lai nuoc vua roi',
+        'hoan tac nuoc vua roi',
+        'lui mot nuoc',
+        'di nham roi',
+        'minh di nham',
+        'xin di lai',
+        'cho minh di lai',
+        'cho di lai',
+        'quay lai nuoc truoc',
+    ):
+        return 'undo', None
+    if raw in ('minh dau hang', 'toi dau hang', 'minh xin thua', 'toi xin thua'):
+        return 'surrender', None
+    if raw in (
+        'choi van moi',
+        'lam van nua',
+        'choi van nua',
+        'choi lai',
+        'xep lai ban',
+        'xep lai ban co',
+        'bat dau van moi',
+    ):
+        return 'reset', None
+    if raw in ACTIONS:
+        return ACTIONS[raw], None
+    raw = re.sub(r'^(?:(?:di chuyen|di|dua|chuyen|danh|dat|chon|cho|quan|con|nuoc) )+', '', raw)
+    has_accents = any(ord(ch) > 127 for ch in text)
+    if has_accents and re.search(
+        r'\b(?:xe|mã|ma|pháo|phao|tốt|tot|chốt|chot|tượng|tướng|tuong|voi|sĩ|si)\s+sau\b',
+        text.casefold(),
+    ):
+        raw = re.sub(r'\b(xe|ma|phao|tot|chot|tuong|voi|si) sau\b', r'\1 hau', raw, count=1)
+    # Parse traditional Vietnamese notation before "xe 1" is taken for C1.
+    words = ' '.join({**NUMBERS, 'tu': '4'}.get(w, w) for w in raw.split())
+    tandem = re.fullmatch(
+        r'(?:(tien|truoc|hau|sau) (\w+)|(\w+) (tien|truoc|hau|sau))(?: ?([1-9]))? '
+        r'(tien|tan|len|binh|ngang|thoai|lui) ?([1-9])',
+        words,
+    )
+    if tandem:
+        pos1, piece1, piece2, pos2, file_hint, direction, step = tandem.groups()
+        piece_word = piece1 or piece2
+        rank_mark = '+' if (pos1 or pos2) in ('tien', 'truoc') else '-'
+        suffix = DIRECTION[direction] + step
+        kinds = requested_pieces(piece_word, text, spoken=spoken)
+        if kinds:
+            notation = game.notation()
+            matches = []
+            for kind in kinds:
+                for key in (kind + rank_mark + suffix, rank_mark + (file_hint or '') + suffix):
+                    if key in notation and notation[key] not in matches:
+                        matches.append(notation[key])
+            if len(matches) == 1:
+                return 'move', matches[0]
+        return 'clarify', None
+    match = re.fullmatch(r'(\w+) ?([1-9]) (tien|tan|len|binh|ngang|thoai|lui) ?([1-9])', words)
+    if match:
+        suffix = match[2] + DIRECTION[match[3]] + match[4]
+        kinds = requested_pieces(match[1], text, spoken=spoken)
+        if kinds:
+            notation = game.notation()
+            for kind in kinds:
+                if kind + suffix in notation:
+                    return 'move', notation[kind + suffix]
+            if match[2] == '6' and re.search(r'\bsau\b', raw):
+                rear_suffix = '-' + DIRECTION[match[3]] + match[4]
+                for kind in kinds:
+                    if kind + rear_suffix in notation:
+                        return 'move', notation[kind + rear_suffix]
+            return 'move', None
+        # Live sometimes transcribes spoken “Pháo hai” as “V2”. Only use
+        # this voice correction if file/direction uniquely identify a cannon.
+        if spoken and match[1] in ('p', 'v') and match[3] == 'binh':
+            notation = game.notation()
+            candidates = [k for k in notation if k.endswith(suffix)]
+            if candidates == ['C' + suffix]:
+                return 'move', notation[candidates[0]]
+        return 'clarify', None
+    # Normalize the phrase before the spoken digit "tám" consumes "tâm".
+    cmd = text_form(raw.replace('trung tam', 'giua'))
+    # Commands with a named piece and a destination, but no explicit source.
+    target = re.fullmatch(
+        rf'(\w+)(?: (?:ben )?(trai|phai)| (?:o )?({CELL}))? (?:sang|den|toi|qua|vao|ra|len) (?:o )?({CELL}|giua)',
+        cmd,
+    )
+    if target and target[1] in PIECES:
+        name, side, source, dst = target.groups()
+        candidate_kinds = [
+            k.translate(str.maketrans('HE', 'NB'))
+            for k in requested_pieces(name, text, spoken=spoken)
+        ]
+        if dst == 'giua' and 'C' not in candidate_kinds:
+            return 'clarify', None
+        by_kind = []
+        for kind in candidate_kinds:
+            sources = sorted(c for c, p in game.board.items() if p == kind)
+            if side:
+                sources = [c for c in sources if (c[0] < 'E' if side == 'trai' else c[0] > 'E')]
+            moves = []
+            for cell in sources:
+                if source and cell != source:
+                    continue
+                move = cell + ('E' + cell[1:] if dst == 'giua' else dst)
+                if move in game.legal:
+                    moves.append(move)
+            if moves:
+                by_kind.append(moves)
+        if len(by_kind) > 1:
+            return 'clarify', None
+        return choice(by_kind[0] if by_kind else [])
+    if re.fullmatch(r'(?:tot|chot) giua (?:tien|len)(?: 1)?', cmd):
+        return choice(
+            [
+                m
+                for m in game.legal
+                if m[0] == 'E' and game.board[squares(m)[0]] == 'P' and squares(m)[1][0] == 'E'
+            ]
+        )
+    # A1A2, H3-E3 or "chuyển pháo từ ô H3 sang E3".
+    pair = re.fullmatch(
+        rf'(?:(\w+) )?(?:tu )?(?:o )?({CELL})'
+        rf' *(?:sang|den|toi|qua|vao|an|tien|tan|len|lui|thoai|binh|ngang|→|->|-)? *(?:o )?({CELL})',
+        cmd,
+    )
+    if pair:
+        kind, source, destination = pair.groups()
+        if kind and kind != 'tu' and kind != 'o':
+            if kind not in PIECES:
+                return 'chat', text
+            allowed = {
+                k.translate(str.maketrans('HE', 'NB'))
+                for k in requested_pieces(kind, text, spoken=spoken)
+            }
+            if game.board.get(source, '').upper() not in allowed:
+                return 'move', None
+        return 'move', source + destination
+    packed = raw.replace(' ', '').upper()
+    if re.fullmatch(CELL + CELL, packed):
+        return 'move', packed
+    return 'chat', text
+
+
+def repeats_playback(speech, playback):
+    """Match a replay, not a short answer to a question about two pieces."""
+
+    def words(line):
+        tokens = re.findall(r'\w+', normalize(line))
+        return ' '.join(NUMBERS.get(w, w) for w in tokens)
+
+    def notation(line):
+        # Compare spoken notation before "xe 1" can become a coordinate.
+        for piece, file, direction, step in re.findall(
+            r'\b(\w+?) ?([1-9]) (tien|tan|len|binh|ngang|thoai|lui) ?([1-9])\b', line
+        ):
+            if piece in ('v', 'p') and direction == 'binh':
+                piece = 'phao'
+            if piece in PIECES:
+                yield PIECES[piece], file, DIRECTION[direction], step
+
+    spoken, heard = words(playback), words(speech)
+    if not heard:
+        return False
+    if heard == spoken:
+        return True
+    if '?' in speech or heard.startswith('may oi '):
+        return False
+    if heard in PIECES and spoken.startswith(heard + ' '):
+        return True
+    if set(notation(heard)).intersection(notation(spoken)):
+        return True
+    cells = coordinates(speech)
+    if len(cells) != 2:
+        return False
+    # Live can join the last word of one fragment to the next cell.
+    previous = coordinates(re.sub(rf'(?<=\w)({CELL})\b', r' \1', playback))
+    return any(cells == previous[i : i + 2] for i in range(len(previous) - 1))
+
+
+class XiangqiLive(LiveSession):
+    worker_args = ('--xiangqi',)
+    asks_last_move = staticmethod(asks_last_move)
+
+    def __init__(self, solo, audio):
+        super().__init__(solo, audio)
+        self.last_echo = None
+        self.check_against = ''
+
+    def event(self, event, text=''):
+        if event == 'prosody':
+            if isinstance(text, dict) and isinstance(text.get('score'), (int, float)):
+                self.solo.mood.add_prosody(float(text['score']), monotonic(), str(text.get('tag', '')))
+            return
+        if event == 'speaker_echo':
+            self.last_echo = monotonic(), text
+            return
+        if event == 'input' and not self.input:
+            # Snapshot on the first ASR fragment. A long answer to this very
+            # input must never be compared with the player's own question.
+            self.check_against = ''
+            if self.last_echo and monotonic() - self.last_echo[0] < 1.6:
+                self.check_against = self.last_echo[1]
+            self.last_echo = None
+        if (
+            event in ('read_board', 'check_input', 'input_end', 'interrupted', 'end')
+            and self.check_against
+            and self.input
+            and not self.discard
+            and not (self.question or self.automatic or self.readback)
+            and repeats_playback(self.input, self.check_against)
+        ):
+            # Suppress both the board preview and the eventual command. Cut
+            # the model reply as well to avoid another trip through the mic.
+            self.input = self.output = ''
+            if event not in ('interrupted', 'end'):
+                self.cut()
+        super().event(event, text)
+
+    def classify(self, text):
+        return self.solo.interpret(text, spoken=True)[:2]
+
+    def stop(self, error=None):
+        self.last_echo = None
+        self.check_against = ''
+        self.solo.dialogue.options = None
+        super().stop(error)
+
+    def prompt_for(self, text):
+        match = self.solo
+        ctx = board_context(match.game)
+        facts = [f'Đang ở {ctx["phase"]}, {ctx["balance"].lower()}']
+        story = story_summary(match.game)
+        if story:
+            facts.append('Diễn biến: ' + story)
+        facts.append(f'Vai trò: {match.role}')
+        if match.dialogue.name:
+            facts.append('Tên người chơi là ' + match.dialogue.name)
+        if match.quiz:
+            facts.append('Đang đố, chỉ gợi mở. ' + match.quiz.question(match.game))
+        elif match.ready:
+            detail = discussed(match.game, text)
+            if detail:
+                facts.append('Đang bàn, chưa đi. ' + detail)
+        if match.game.turns:
+            facts.append(recall(match.game, match.game.turns[-1].red))
+        if match.hint and not match.quiz:
+            facts.append('Nước được đánh dấu là ' + match.hint)
+        facts.append(match.status)
+        facts.append(match.tone())
+        return (
+            'Bối cảnh hiện tại. ' + '. '.join(f.rstrip('.') for f in facts) + '\nNgười chơi nói: ' + text
+        )
+
+    def opponent_won(self):
+        return self.solo.game.result == 'black'
+
+    def selected(self, move):
+        return move
+
+    def choose(self, moves, timeout):
+        if self.wake_on_input:
+            self.start()
+        future = Future()
+        if not self.ready and not self.process:
+            future.set_exception(ValueError('Hãy kết nối lại Gemini Live.'))
+            return future
+        game = self.solo.game
+        self.request_id += 1
+        data = {
+            'variant': 'xiangqi',
+            'fen': game.fen,
+            'level': self.solo.context['level'],
+            'target_elo': self.solo.context['opponent_elo'],
+            'mood': self.solo.context['expression_hint'],
+            'thinking_seconds': self.solo.context['thinking_seconds'],
+            'options': [{'id': i + 1, 'move': m} for i, m in enumerate(moves)],
+        }
+        self.selection = Selection(self.request_id, moves, data, future, timeout)
+        self.poll_selection()
+        return future
+
+    def remember(self, question, answer='', *, version=None):
+        if self.solo.quiz:
+            return
+        asked, suggested = coordinates(question), coordinates(answer)
+        cells = asked or suggested
+        if re.search(r'\b(?:dung|khong di|huy|khoan|hoac)\b', normalize(question)) or (
+            asked and set(suggested) - set(asked)
+        ):
+            cells = []
+        move = ''.join(cells)
+        if len(cells) == 2 and move in self.solo.game.legal and self.solo.game.red:
+            self.solo.dialogue.reference = (version or self.origin[0], monotonic(), move)
+        else:
+            self.solo.dialogue.reference = None
+
+    def last_move_reply(self):
+        return recall(self.solo.game, False)
+
+    def board(self):
+        match = self.solo
+        game = match.game
+        data = game.snapshot()
+        data.pop('id')
+        ctx = board_context(game)
+        data['phase'] = ctx['phase']
+        data['balance'] = ctx['balance']
+        data['role'] = match.role
+        story = story_summary(game)
+        if story:
+            data['story'] = story
+        data['ready'] = match.ready
+        data['status'] = match.status
+        data['tone'] = match.tone()
+        data['speaker_on'] = self.sound
+        data['legal_moves'] = game.legal if match.ready and game.red and not match.quiz else []
+        if match.dialogue.name:
+            data['player_name'] = match.dialogue.name
+        if match.quiz:
+            data['quiz'] = match.quiz.question(game)
+        elif match.ready:
+            detail = discussed(game, self.question or self.input)
+            if detail:
+                data['discussed'] = detail
+        if self.exact_line:
+            data['say_exactly'] = self.exact_line
+        elif self.input and not self.question and not self.readback and not self.automatic:
+            _, _, line = match.interpret(self.input, spoken=True)
+            if line:
+                data['say_exactly'] = line
+        return data

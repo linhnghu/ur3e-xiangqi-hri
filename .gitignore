@@ -1,0 +1,11 @@
+/.hri-face-voice/
+/.xiangqi/
+
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+/build/
+/install/
+/log/
+.vscode/browse.vc.db*
