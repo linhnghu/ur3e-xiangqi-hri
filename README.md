@@ -1,4 +1,4 @@
-# Cờ tướng cùng Mây — Tương tác Người – Robot (HRI) trên Tay máy UR3e
+# Cờ tướng — Tương tác Người – Robot (HRI) trên Tay máy UR3e
 
 Hệ thống robot đồng hành chơi **cờ tướng 9×10** chạy trên **ROS 2 Humble**, **Gazebo Fortress**, **Gemini 4 Live**, nhận diện cảm xúc đa kênh **cục bộ** và **tay máy UR3e 6 bậc tự do (đầu hút đơn)**.
 Mục tiêu trọng tâm là tạo trải nghiệm **tương tác Người – Robot tự nhiên, an toàn và giữ người chơi trong trạng thái hào hứng (Flow)** — kết hợp giao tiếp giọng nói song công, cảm nhận đa kênh 4 nguồn, điều chỉnh nhịp chơi thích nghi và điều khiển tay máy vòng kín.
