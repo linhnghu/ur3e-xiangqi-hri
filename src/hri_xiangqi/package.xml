@@ -4,7 +4,7 @@
   <version>1.0.0</version>
   <description>Single-host Xiangqi with Gemini Live and simulated UR3e vacuum gripper.</description>
   <maintainer email="linh@example.com">Linh</maintainer>
-  <license>Unspecified</license>
+  <license>Apache-2.0</license>
   <buildtool_depend>ament_python</buildtool_depend>
   <exec_depend>rclpy</exec_depend>
   <exec_depend>hri_live_voice</exec_depend>

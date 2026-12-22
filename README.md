@@ -83,7 +83,7 @@ flowchart LR
 | `Tắt loa đi` / `Bật lại loa` / `Ít nói thôi` | Kiểm soát âm thanh và mức chủ động nói (mic vẫn nghe lệnh bật lại) |
 | `Mình đang mệt` / `Mình đang vui` / `Mình đang buồn` / `Mình đang chán` | Tự khai cảm xúc — được ưu tiên tuyệt đối trong lượt |
 | `Nhường mình chút` / `Chơi hết sức` / `Tự động` | Chuyển chế độ độ khó thủ công hoặc tự thích nghi |
-| `Đầu hàng` → `Ván mới` | Kết thúc ván và để tay máy xếp lại đủ 32 quân |
+| `Đầu hàng` / `Dọn bàn` / `Chơi lại từ đầu` / `Đầu hàng rồi dọn bàn đi` | Chấp nhận đầu hàng, dọn bàn/ván mới cả giữa ván hoặc gộp hai bước |
 
 ---
 
@@ -250,3 +250,7 @@ Gợi ý kiểm tra thêm:
 - OpenCV Zoo (`YuNet` + `MobileFaceNet`) — phát hiện khuôn mặt và phân loại 7 biểu cảm cục bộ.
 - Google `google-genai` (`gemini-4-live`) — hội thoại giọng nói tiếng Việt thời gian thực.
 - Universal Robots UR3e description & `ros2_control` — động học và mô phỏng tay máy trong Gazebo Fortress.
+
+## Giấy phép
+
+Phát hành theo [Apache License 2.0](LICENSE).
