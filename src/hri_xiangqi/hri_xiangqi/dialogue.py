@@ -65,8 +65,8 @@ _NON_NAME_WORDS = frozenset(
 _NAME_STOP_TAILS = frozenset(('nhe', 'nha', 'a', 'day', 'oi', 'ne', 'ma', 'roi', 'do', 'thoi', 'moi', 'hom'))
 
 
-def recent(options, version):
-    if options and options[0] == version and monotonic() - options[1] < 45:
+def recent(options, version, ttl=45):
+    if options and options[0] == version and monotonic() - options[1] < ttl:
         return options[2]
 
 

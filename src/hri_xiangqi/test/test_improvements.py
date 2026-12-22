@@ -827,3 +827,88 @@ def test_midgame_clean_voice_surrender_no_cut_and_epoch_tolerance():
         assert m.score['black'] == 2 and not m.game.result and not m.game.turns
     finally:
         m.close()
+
+
+@pytest.mark.parametrize(
+    ('phrase', 'expected'),
+    [
+        ('Đánh nước đó đi', 'reference'),
+        ('Đánh nước đó đi Mây', 'reference'),
+        ('Mây đánh nước đó giúp mình nhé?', 'reference'),
+        ('Đi nước đấy đi', 'reference'),
+        ('Đi nước này luôn', 'reference'),
+        ('Đánh nước Mây vừa gợi ý', 'reference'),
+        ('Đánh như Mây bảo', 'reference'),
+        ('Chốt nước đó', 'reference'),
+        ('Thực hiện nước đó giúp mình', 'reference'),
+        ('Đánh nước đó được không?', 'reference'),
+        ('Nếu đánh nước đó thì sao?', 'chat'),
+        ('Đừng đánh nước đó', 'chat'),
+        ('Có nên đánh nước đó không?', 'chat'),
+        ('Không đi nước đó đâu', 'chat'),
+        ('Chốt 5 tiến 1', 'move'),
+    ],
+)
+def test_reference_move_natural_vietnamese_parsing(phrase, expected):
+    assert classify(phrase, Game(), spoken=True)[0] == expected
+
+
+def test_hint_then_play_suggested_move_executes_for_all_paths():
+    m = Match(audio=True)
+    m.live.ready = True
+    m.live.audio = m.live.sound = True
+    m.live.send = Mock(return_value=True)
+    m.pool.submit = lambda fn, fen, legal, level: _immediate(
+        [('H3E3', 80), ('B3E3', 75)] if fn is evaluate else sorted(legal, key=lambda mv: mv != 'H3E3')
+    )
+    try:
+        # 1. Explicit hint -> casual chat -> voice "Đánh nước đó đi Mây" actually moves H3E3
+        #    without cutting off Mây's confirmation audio.
+        m.hear('Gợi ý')
+        m.tick()
+        m.live.event('end')
+        assert m.reference() == 'H3E3'
+        m.hear('Cảm ơn Mây')
+        m.live.event('end')
+        assert m.reference() == 'H3E3'
+        m.live.send.reset_mock()
+        m.live.event('input', 'Đánh nước đó đi Mây.')
+        preview = m.live.board()
+        assert preview.get('say_exactly') == 'Từ H3 sang E3 nhé!'
+        m.live.event('input_end')
+        m.live.event('output', preview['say_exactly'])
+        m.live.event('end')
+        assert m.game.history == ['h3e3']
+        assert not any(call.args == ('cut', True) for call in m.live.send.call_args_list)
+
+        # 2. Conversational Gemini answer with 3 coordinates (H3, E3, E7) extracts unique legal H3E3.
+        m.hear('Dọn bàn')
+        assert not m.game.history and m.game.red
+        m.live.event('input', 'Nước này nên đi thế nào cho hay?')
+        m.live.event('output', 'Bạn thử Pháo H3 sang E3 nhé, nhắm vào Tốt E7 ở giữa bàn.')
+        m.live.event('end')
+        assert m.reference() == 'H3E3'
+        m.hear('Đánh nước đó giúp mình')
+        assert m.game.history == ['h3e3']
+
+        # 3. Conversational Gemini answer with traditional Vietnamese notation ("Pháo 2 bình 5").
+        m.hear('Dọn bàn')
+        assert not m.game.history and m.game.red
+        m.live.event('input', 'Mình nên đi hướng nào cho chắc nhỉ?')
+        m.live.event('output', 'Bạn thử Pháo 2 bình 5 nhé!')
+        m.live.event('end')
+        assert m.reference() == 'H3E3'
+        m.hear('Đánh nước đấy đi')
+        assert m.game.history == ['h3e3']
+
+        # 4. Ambiguous Gemini answer mentioning 2 different legal moves does NOT auto-move.
+        m.hear('Dọn bàn')
+        assert not m.game.history and m.game.red
+        m.live.event('input', 'Mình nên đi gì?')
+        m.live.event('output', 'Bạn có thể đi H3 sang E3 hoặc B3 sang E3.')
+        m.live.event('end')
+        assert m.reference() is None
+        m.hear('Đánh nước đó đi')
+        assert not m.game.history
+    finally:
+        m.close()

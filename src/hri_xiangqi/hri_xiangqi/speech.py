@@ -1,5 +1,6 @@
 """Only a complete and unambiguous player request can move a disc."""
 
+import itertools
 import re
 from concurrent.futures import Future
 from time import monotonic
@@ -143,6 +144,82 @@ _NON_COMMAND_DISCUSSION = re.compile(
 )
 
 
+def reference_request(raw, plain, is_question=False):
+    """Parse natural Vietnamese commands to play a previously hinted/suggested move."""
+    if plain.startswith('tro chuyen '):
+        return False
+    text = raw
+    polite = re.fullmatch(r'(?:co the )?(.+?) duoc khong|co the (.+?) khong', text)
+    if polite:
+        text = polite[1] or polite[2]
+    elif is_question:
+        if re.fullmatch(r'(.+?) (?:nhe|nha|duoc chua|nhi|a)', plain):
+            text = re.sub(r' (?:nhe|nha|duoc chua|nhi|a)$', '', text)
+        else:
+            return False
+    if _NON_COMMAND_DISCUSSION.search(text):
+        return False
+    cleaned = re.sub(
+        r'^(?:(?:may oi|may|ban|robot oi|u|um|ok|duoc|roi|vay thi|the thi|vay|the|hay|cu|'
+        r'lam on|nho ban|nho may|nho|cho minh|cho toi|minh|toi|to|em) )+',
+        '',
+        text.strip(),
+    )
+    cleaned = re.sub(r'\b(?:giup|cho|ho) (?:toi|minh|to|em)\b', '', cleaned)
+    cleaned = re.sub(
+        r'(?: (?:giup|ho|cho)(?: minh| toi| to| em))?'
+        r'(?: (?:di|nhe|nha|voi|luon|thoi|nao|a|may oi|may|ban oi))+$',
+        '',
+        cleaned.strip(),
+    )
+    cleaned = ' '.join(cleaned.split())
+    if not cleaned:
+        return False
+    normalized_ref = cleaned.replace('nhu may goi y', 'nhu ban goi y')
+    if direct_reference(normalized_ref):
+        return True
+    return bool(
+        re.fullmatch(
+            r'(?:danh|di|dat|choi|chon|chot|thuc hien|chuyen)(?: luon)?(?: quan)? '
+            r'(?:nuoc (?:do|day|ay|nay|vua goi y|vua roi|vua noi|may goi y|may vua goi y|'
+            r'ban goi y|ban vua goi y)|'
+            r'vao do|(?:vao )?o (?:do|day|ay)|'
+            r'theo (?:goi y|nuoc do|nuoc day|nuoc nay|y may|y ban)|'
+            r'nhu (?:ban|may) (?:goi y|vua goi y|noi|bao|vua noi))',
+            cleaned,
+        )
+    )
+
+
+def _extract_unique_legal_move(game, text):
+    """Extract a single unambiguous legal Red move from coordinates or Vietnamese notation."""
+    if not text or not game.red:
+        return None
+    cells = coordinates(text)
+    found = []
+    for a, b in itertools.pairwise(cells):
+        move = a + b
+        if move in game.legal and move not in found:
+            found.append(move)
+    if found:
+        return found[0] if len(found) == 1 else None
+    tokens = re.findall(r'\w+', normalize(text))
+    words = ' '.join({**NUMBERS, 'tu': '4'}.get(w, w) for w in tokens)
+    notation = game.notation()
+    for piece, file_num, direction, step in re.findall(
+        r'\b(xe|ma|phao|tot|chot|tuong|voi|si) ?([1-9]) (tien|tan|len|binh|ngang|thoai|lui) ?([1-9])\b',
+        words,
+    ):
+        kind = requested_piece(piece, text)
+        if not kind:
+            continue
+        key = kind + file_num + DIRECTION[direction] + step
+        move = notation.get(key)
+        if move and move in game.legal and move not in found:
+            found.append(move)
+    return found[0] if len(found) == 1 else None
+
+
 def surrender_clean_request(raw, plain, is_question=False):
     """Parse natural Vietnamese surrender, clean, reset, and compound requests."""
     if plain.startswith('tro chuyen '):
@@ -251,6 +328,12 @@ def classify(text, game, *, spoken=False, choices=()):
         'bi qua',
         'di nuoc nao bay gio',
         'nen di con nao',
+        'goi y mot nuoc hay',
+        'goi y cho minh mot nuoc hay',
+        'goi y cho minh nuoc di',
+        'nuoc nay nen di gi',
+        'minh nen danh gi',
+        'di nuoc nao tot',
     ):
         return 'hint', None
     if raw in (
@@ -321,6 +404,8 @@ def classify(text, game, *, spoken=False, choices=()):
     table_cmd = surrender_clean_request(raw, plain, '?' in text)
     if table_cmd is not None:
         return table_cmd, None
+    if reference_request(raw, plain, '?' in text):
+        return 'reference', None
     if '?' in text or plain.startswith('tro chuyen '):
         return 'chat', text
     if direct_reference(raw.replace('nhu may goi y', 'nhu ban goi y')) or raw in (
@@ -623,18 +708,24 @@ class XiangqiLive(LiveSession):
         return future
 
     def remember(self, question, answer='', *, version=None):
-        if self.solo.quiz:
+        if self.solo.quiz or not self.solo.game.red:
             return
-        asked, suggested = coordinates(question), coordinates(answer)
-        cells = asked or suggested
+        asked_cells, suggested_cells = coordinates(question), coordinates(answer)
         if re.search(r'\b(?:dung|khong di|huy|khoan|hoac)\b', normalize(question)) or (
-            asked and set(suggested) - set(asked)
+            asked_cells and set(suggested_cells) - set(asked_cells)
         ):
-            cells = []
-        move = ''.join(cells)
-        if len(cells) == 2 and move in self.solo.game.legal and self.solo.game.red:
+            self.solo.dialogue.reference = None
+            return
+        game = self.solo.game
+        move = None
+        if len(asked_cells) == 2 and ''.join(asked_cells) in game.legal:
+            move = ''.join(asked_cells)
+        elif not asked_cells:
+            move = _extract_unique_legal_move(game, answer)
+        if move:
             self.solo.dialogue.reference = (version or self.origin[0], monotonic(), move)
-        else:
+        elif asked_cells or suggested_cells:
+            # Ambiguous coordinates were discussed — clear any stale hint reference.
             self.solo.dialogue.reference = None
 
     def last_move_reply(self):

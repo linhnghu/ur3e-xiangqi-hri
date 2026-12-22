@@ -298,7 +298,7 @@ class Match:
             self.think()
 
     def reference(self):
-        return recent(self.dialogue.reference, self.command_version())
+        return recent(self.dialogue.reference, self.command_version(), ttl=120)
 
     def offered_moves(self):
         return recent(self.dialogue.options, self.command_version()) or ()
@@ -336,7 +336,21 @@ class Match:
         if action != 'repeat':
             self.dialogue.options = None
         self.dialogue.invitation = None
-        if action not in ('reference', 'move', 'repeat', 'reply'):
+        if action in (
+            'move',
+            'cancel',
+            'undo',
+            'reset',
+            'clean',
+            'surrender',
+            'surrender_reset',
+            'quiz',
+            'leave_quiz',
+            'solved',
+            'reveal',
+            'which',
+            'hint',
+        ):
             self.dialogue.reference = None
         if action == 'chat':
             mood = mood_report(text)
@@ -406,7 +420,7 @@ class Match:
         elif action == 'move':
             if from_live:
                 self.say(line, from_live=True)
-            self.play(value)
+            self.play(value, from_live=from_live)
             return True
         elif action == 'hint':
             self.mood.add_behavior('hint', monotonic())
@@ -472,7 +486,7 @@ class Match:
         ]
         self.start('undo', old, steps, from_live=from_live)
 
-    def play(self, move, *, opponent=False):
+    def play(self, move, *, opponent=False, from_live=False):
         if self.quiz or not self.ready or self.game.red == opponent:
             self.feedback = 'Chờ đến lượt bạn và bàn cờ sẵn sàng.'
             return
@@ -491,7 +505,7 @@ class Match:
             if move == self.reference():
                 self.assisted.add(move)
             self.provider = ''
-        self.start('turn', turn, turn.steps)
+        self.start('turn', turn, turn.steps, from_live=from_live)
 
     def start(self, kind, result, steps, *, from_live=False):
         check = self.positions
