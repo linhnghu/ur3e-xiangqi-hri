@@ -376,7 +376,7 @@ class LiveSession:
             if not fresh or not timely:
                 action = self.classify(speech)[0]
                 speaker_request = (
-                    action in ('sound', 'sound_status')
+                    action in ('sound', 'sound_status', 'surrender', 'clean', 'reset', 'surrender_reset')
                     and timely
                     and sequence == solo.dialogue.sequence
                 )

@@ -742,3 +742,88 @@ def test_match_flow_adaptation_prosody_pipe_and_debug_dicts():
             assert key in SOURCES
     finally:
         m.close()
+
+
+@pytest.mark.parametrize(
+    ('phrase', 'expected'),
+    [
+        ('Mây ơi mình đầu hàng đi', 'surrender'),
+        ('Mình chịu thua rồi', 'surrender'),
+        ('Em xin thua ván này', 'surrender'),
+        ('Thôi mình đầu hàng nhé', 'surrender'),
+        ('Đầu hàng được không?', 'surrender'),
+        ('Mình xin hàng', 'surrender'),
+        ('Dọn bàn đi Mây', 'clean'),
+        ('Dọn lại bàn cờ giúp mình được không?', 'clean'),
+        ('Xếp lại quân cờ nhé', 'clean'),
+        ('Thu dọn bàn cờ', 'clean'),
+        ('Reset bàn cờ', 'clean'),
+        ('Chơi lại từ đầu đi', 'reset'),
+        ('Làm ván nữa nào', 'reset'),
+        ('Đánh lại ván mới', 'reset'),
+        ('Đầu hàng rồi dọn bàn đi', 'surrender_reset'),
+        ('Mình đầu hàng và chơi ván mới', 'surrender_reset'),
+        ('Nếu mình đầu hàng thì sao?', 'chat'),
+        ('Đừng dọn bàn', 'chat'),
+        ('Có nên đầu hàng không?', 'chat'),
+        ('Không đầu hàng đâu', 'chat'),
+        ('Dọn bàn hoặc đi tiếp?', 'chat'),
+    ],
+)
+def test_surrender_clean_reset_natural_vietnamese_parsing(phrase, expected):
+    assert classify(phrase, Game(), spoken=True)[0] == expected
+
+
+def test_midgame_clean_voice_surrender_no_cut_and_epoch_tolerance():
+    m = Match(audio=True)
+    m.live.ready = True
+    m.live.audio = m.live.sound = True
+    m.live.send = Mock(return_value=True)
+    m.pool.submit = lambda fn, fen, legal, level: _immediate(
+        [('H3E3', 80), ('B3E3', 75)] if fn is evaluate else list(legal[:2])
+    )
+    try:
+        # Fresh board replies politely without crashing.
+        m.hear('Dọn bàn đi Mây')
+        assert 'khai cuộc' in m.dialogue.lines[-1][1]
+
+        # Mid-game clean works immediately even while choice/analysis is in flight.
+        m.play('H3E3')
+        m.tick()
+        assert m.choice is not None
+        m.hear('Dọn lại bàn cờ nhé')
+        assert not m.game.turns and not m.game.result and m.choice is None
+
+        # Voice surrender during a concurrent epoch increment executes cleanly,
+        # provides say_exactly, and never queues a duplicate spoken ending note.
+        m.play('H3E3')
+        m.live.send.reset_mock()
+        m.live.event('input', 'Mây ơi mình đầu hàng rồi.')
+        preview = m.live.board()
+        assert 'say_exactly' in preview and 'nhận ván' in preview['say_exactly']
+        m.epoch += 1
+        m.live.event('input_end')
+        m.live.event('output', preview['say_exactly'])
+        m.live.event('end')
+        assert m.game.result == 'black' and m.score['black'] == 1
+        assert m.partner.note is None
+        assert not any(call.args == ('cut', True) for call in m.live.send.call_args_list)
+
+        # Voice clean resets cleanly without sending cut to interrupt Mây's reply.
+        m.live.send.reset_mock()
+        m.live.event('input', 'Dọn bàn đi Mây.')
+        preview_clean = m.live.board()
+        assert 'say_exactly' in preview_clean
+        m.epoch += 1
+        m.live.event('input_end')
+        m.live.event('output', preview_clean['say_exactly'])
+        m.live.event('end')
+        assert not m.game.result and not m.game.turns
+        assert not any(call.args == ('cut', True) for call in m.live.send.call_args_list)
+
+        # Compound surrender + reset counts the loss and resets to a fresh board.
+        m.play('H3E3')
+        m.hear('Đầu hàng rồi dọn bàn đi')
+        assert m.score['black'] == 2 and not m.game.result and not m.game.turns
+    finally:
+        m.close()

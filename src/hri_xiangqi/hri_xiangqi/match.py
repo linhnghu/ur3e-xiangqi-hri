@@ -419,21 +419,45 @@ class Match:
                 self.live.start()
             if not self.game.red and not self.game.result:
                 self.think()
-        elif action == 'surrender':
-            self.game.end('black', 'Bạn đầu hàng')
-            self.finished()
+        elif action in ('surrender', 'surrender_reset', 'reset', 'clean', 'undo') and self._hear_table_command(
+            action, line, from_live
+        ):
             return True
-        elif action in ('reset', 'clean'):
-            self.start('reset', Game(), reset_route(self.positions))
-        elif action == 'undo':
-            self.undo()
-        if action in ('undo', 'reset', 'clean') and not self.pending:
+        if action in ('undo', 'reset', 'clean', 'surrender_reset') and not self.pending:
             return True  # The 2D board has already confirmed the result.
         if line:
             self.say(line, from_live=from_live)
             return True
 
-    def undo(self):
+    def _cancel_thinking(self):
+        for attr in ('review', 'analysis', 'choice'):
+            future = getattr(self, attr, None)
+            if future is not None:
+                future.cancel()
+                setattr(self, attr, None)
+
+    def _hear_table_command(self, action, line, from_live):
+        if action == 'surrender':
+            self._cancel_thinking()
+            self.game.end('black', 'Bạn đầu hàng')
+            self.finished(announce=not from_live)
+            if from_live and line:
+                self.notice(line, 'Mây')
+            return True
+        if action == 'surrender_reset':
+            self._cancel_thinking()
+            if not self.game.result:
+                self.game.end('black', 'Bạn đầu hàng')
+                self.finished(announce=False)
+            self.start('reset', Game(), reset_route(self.positions), from_live=from_live)
+            return False
+        if action in ('reset', 'clean'):
+            self.start('reset', Game(), reset_route(self.positions), from_live=from_live)
+            return False
+        self.undo(from_live=from_live)
+        return False
+
+    def undo(self, *, from_live=False):
         if not self.game.turns or self.game.result:
             self.feedback = 'Chưa có lượt để hoàn tác.'
             return
@@ -446,7 +470,7 @@ class Match:
             for t in reversed(self.game.turns[-count:])
             for s in reversed(t.steps)
         ]
-        self.start('undo', old, steps)
+        self.start('undo', old, steps, from_live=from_live)
 
     def play(self, move, *, opponent=False):
         if self.quiz or not self.ready or self.game.red == opponent:
@@ -469,13 +493,14 @@ class Match:
             self.provider = ''
         self.start('turn', turn, turn.steps)
 
-    def start(self, kind, result, steps):
+    def start(self, kind, result, steps, *, from_live=False):
         check = self.positions
         for step in steps:
             check = after(check, step)
         if kind != 'turn' and check != result.positions:
             raise ValueError('Lộ trình không khớp trạng thái đích.')
-        if kind != 'turn' or result.red or self.live.automatic:
+        self._cancel_thinking()
+        if not from_live and (kind != 'turn' or result.red or self.live.automatic):
             self.live.cut()
         self.epoch += 1
         self.partner.cancel()
@@ -624,7 +649,7 @@ class Match:
         self.plan.clear()
         self.report_state()
 
-    def finished(self):
+    def finished(self, *, announce=True):
         self.score[self.game.result] += 1
         self.profile_games += 1
         if self.game.result == 'red':
@@ -637,22 +662,23 @@ class Match:
         total = sum(self.score.values())
         name = f' {self.dialogue.name}' if self.dialogue.name else ''
         self.notice(self.game.reason + ' · ' + self.status)
-        endings = {
-            'red': (
-                f'Bạn thắng rồi{name}, ván này hay thật đấy!',
-                f'Chúc mừng{name} nha, nước cờ sắc quá!',
-            ),
-            'black': (
-                f'Ván này mình may hơn chút rồi. Làm thêm ván nữa không{name}?',
-                'Mình thắng ván này nhé. Lúc nào muốn gỡ cứ bảo “Ván mới” nha!',
-            ),
-            'draw': (
-                f'Hòa rồi{name}, hai bên ngang tài ngang sức thật!',
-                'Cân kèo quá, chia đôi điểm ván này nhé!',
-            ),
-        }
-        options = endings[self.game.result]
-        self.comment(options[total % len(options)])
+        if announce:
+            endings = {
+                'red': (
+                    f'Bạn thắng rồi{name}, ván này hay thật đấy!',
+                    f'Chúc mừng{name} nha, nước cờ sắc quá!',
+                ),
+                'black': (
+                    f'Ván này mình may hơn chút rồi. Làm thêm ván nữa không{name}?',
+                    'Mình thắng ván này nhé. Lúc nào muốn gỡ cứ bảo “Ván mới” nha!',
+                ),
+                'draw': (
+                    f'Hòa rồi{name}, hai bên ngang tài ngang sức thật!',
+                    'Cân kèo quá, chia đôi điểm ván này nhé!',
+                ),
+            }
+            options = endings[self.game.result]
+            self.comment(options[total % len(options)])
         self.report_state()
 
     def comment(self, line, *, invitation=''):

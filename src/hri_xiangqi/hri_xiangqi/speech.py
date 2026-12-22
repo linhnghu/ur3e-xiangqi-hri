@@ -138,6 +138,74 @@ def sound_request(raw):
         return request[1] != 'tat'
 
 
+_NON_COMMAND_DISCUSSION = re.compile(
+    r'\b(?:neu|gia su|dung|khong|ko|chua|hoac|hay la|thi sao|tai sao|vi sao|co nen|co tot|lieu|sao lai)\b'
+)
+
+
+def surrender_clean_request(raw, plain, is_question=False):
+    """Parse natural Vietnamese surrender, clean, reset, and compound requests."""
+    if plain.startswith('tro chuyen '):
+        return None
+    text = raw
+    polite = re.fullmatch(r'(?:co the )?(.+?) duoc khong|co the (.+?) khong', text)
+    if polite:
+        text = polite[1] or polite[2]
+    elif is_question:
+        if re.fullmatch(r'(.+?) (?:nhe|nha|duoc chua|nhi|a)', text):
+            text = re.sub(r' (?:nhe|nha|duoc chua|nhi|a)$', '', text)
+        else:
+            return None
+    if _NON_COMMAND_DISCUSSION.search(text):
+        return None
+    # Strip conversational framing while preserving "lai" in "choi lai" / "xep lai".
+    cleaned = re.sub(
+        r'^(?:(?:may oi|may|ban|robot oi|thoi|u|um|ok|duoc|vay|the|hay|lam on|'
+        r'nho ban|nho may|nho|toi muon|minh muon|to muon|em muon|van nay) )+',
+        '',
+        text.strip(),
+    )
+    cleaned = re.sub(r'\b(?:giup|cho|ho) (?:toi|minh|to|em)\b', '', cleaned)
+    cleaned = re.sub(
+        r'(?: (?:giup|ho|cho)(?: minh| toi| to| em))?'
+        r'(?: (?:di|nhe|nha|voi|luon|thoi|roi|nao|a|day|may oi|may|ban oi))+$',
+        '',
+        cleaned.strip(),
+    )
+    cleaned = ' '.join(cleaned.split())
+    if not cleaned:
+        return None
+    if re.fullmatch(
+        r'(?:(?:minh|toi|to|em) )?(?:dau hang|xin thua|chiu thua|nhan thua|xin hang)'
+        r'(?: van nay)?(?: roi| va| xong| tiep| luon)? '
+        r'(?:don|don dep|thu don|xep|sap xep|choi|lam|danh|bat dau|reset)\b.*',
+        cleaned,
+    ):
+        return 'surrender_reset'
+    if re.fullmatch(
+        r'(?:(?:minh|toi|to|em) )?(?:dau hang|xin thua|chiu thua|nhan thua|xin hang)(?: van nay)?',
+        cleaned,
+    ) or re.fullmatch(r'(?:minh|toi|to|em) thua(?: roi| van nay)?', cleaned):
+        return 'surrender'
+    if re.fullmatch(
+        r'(?:don|don dep|thu don)(?: lai)? ban(?: co)?(?: moi)?|'
+        r'(?:xep|sap xep) lai (?:ban(?: co)?|quan(?: co)?)|'
+        r'xep ban(?: co)? moi|'
+        r'reset ban(?: co)?',
+        cleaned,
+    ):
+        return 'clean'
+    if re.fullmatch(
+        r'(?:(?:choi|lam|danh|bat dau|tao|mo|cho) )?(?:van moi|van nua|mot van moi|mot van nua)|'
+        r'(?:choi|danh|lam) lai(?: (?:tu dau|van moi))?|'
+        r'bat dau lai(?: tu dau)?|'
+        r'reset',
+        cleaned,
+    ):
+        return 'reset'
+    return None
+
+
 def mood_report(text):
     """Accept a direct first-person statement, including a punctuated wake phrase."""
     plain = re.sub(r'^may oi[.!…]*\s+', '', normalize(text))
@@ -250,6 +318,9 @@ def classify(text, game, *, spoken=False, choices=()):
         'loa dang tat a',
     ):
         return 'sound_status', None
+    table_cmd = surrender_clean_request(raw, plain, '?' in text)
+    if table_cmd is not None:
+        return table_cmd, None
     if '?' in text or plain.startswith('tro chuyen '):
         return 'chat', text
     if direct_reference(raw.replace('nhu may goi y', 'nhu ban goi y')) or raw in (

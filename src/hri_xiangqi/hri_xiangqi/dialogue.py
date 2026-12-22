@@ -22,6 +22,7 @@ ACK = {
     'retry': 'Để mình thử lại xem sao nhé.',
     'undo': 'Ừ, mình trả bàn về lượt trước nhé.',
     'surrender': 'Ừ, mình nhận ván này nhé. Lúc nào muốn làm ván mới cứ bảo mình!',
+    'surrender_reset': 'Ừ, mình nhận ván này và xếp lại bàn mới ngay nhé!',
     'reset': 'Ok, mình xếp lại bàn mới ngay nhé.',
     'clean': 'Ok, mình xếp lại bàn mới ngay nhé.',
     'hint': 'Để mình ngó qua bàn cờ tìm một nước nhé.',
@@ -176,6 +177,8 @@ def local_reply(match, plain):
 
 def puzzle_response(match, text, action, value):
     game, puzzle = match.game, match.quiz
+    if action in ('clean', 'reset', 'surrender_reset'):
+        return None
     if action in ('leave_quiz', 'cancel'):
         return 'leave_quiz', None, 'Quay lại ván cờ nhé. Vẫn là lượt bạn.'
     if action == 'hint':
@@ -310,13 +313,23 @@ def interpret(match, text, *, spoken=False):
             return 'reply', None, explain_illegal(game, value)
         a, b = squares(value)
         return action, value, f'Từ {a} sang {b} nhé!'
-    if action in ('undo', 'surrender', 'clean', 'reset', 'retry'):
+    if action in ('undo', 'retry'):
         if match.busy or not match.synced:
             return 'reply', None, 'Mình chờ tay máy xong đã nhé.'
         if action == 'undo' and (not game.turns or game.result):
             return 'reply', None, 'Chưa có lượt để hoàn tác.'
-        if action in ('clean', 'reset') and not game.result:
-            return 'reply', None, 'Mình sẽ xếp lại bàn sau khi kết thúc ván.'
-        if action == 'surrender' and game.result or action == 'retry' and (game.red or game.result):
+        if action == 'retry' and (game.red or game.result):
             return 'reply', None, 'Lúc này chưa dùng lệnh đó được.'
+    if action in ('surrender', 'clean', 'reset', 'surrender_reset'):
+        if match.pending or not match.synced:
+            return 'reply', None, 'Mình chờ tay máy xong đã nhé.'
+        if action == 'surrender' and game.result:
+            return 'reply', None, 'Ván này đã kết thúc rồi. Nói “Dọn bàn” hoặc “Ván mới” để chơi tiếp nhé!'
+        if (
+            action in ('clean', 'reset')
+            and not game.result
+            and not game.turns
+            and match.positions == match.game.positions
+        ):
+            return 'reply', None, 'Bàn cờ đã ở thế khai cuộc rồi, bạn cầm Đỏ đi trước nhé!'
     return action, value, ACK.get(action, '')
