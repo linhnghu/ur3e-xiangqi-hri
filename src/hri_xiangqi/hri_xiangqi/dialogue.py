@@ -7,7 +7,7 @@ Match.hear applies it, after the transport has checked turn freshness.
 import re
 from time import monotonic
 
-from hri_caro.player import DISCUSSION, normalize
+from hri_live_voice.player import DISCUSSION, normalize
 
 from .coach import Puzzle, explain_illegal, reason, recall, recap
 from .game import CELL, squares

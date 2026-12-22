@@ -120,11 +120,11 @@ flowchart LR
 
 ## Điều khiển tay máy UR3e & Mô phỏng Gazebo Fortress
 
-Phần điều khiển robot được tách biệt qua lớp trừu tượng `ArmBackend` ([arm.py](src/hri_xiangqi/hri_xiangqi/arm.py)) với hai driver: **`SimArm`** (Gazebo Fortress, đang chạy mặc định) và **`UrDriverArm`** (khung kết nối `ur_robot_driver` + `ur_msgs/srv/SetIO` cho phần cứng UR3e thật).
+Phần điều khiển robot được tách biệt qua lớp trừu tượng `ArmBackend` ([arm.py](src/hri_ur3e_sim/hri_ur3e_sim/arm.py)) với hai driver: **`SimArm`** (Gazebo Fortress, đang chạy mặc định) và **`UrDriverArm`** (khung kết nối `ur_robot_driver` + `ur_msgs/srv/SetIO` cho phần cứng UR3e thật).
 
 ![Mô phỏng UR3e cùng bàn 9×10 và hai khay quân](src/hri_xiangqi/docs/ur3e.png)
 
-[Ảnh cận cảnh đầu hút](src/hri_xiangqi/docs/dau-hut.png) · [Động học & Quỹ đạo (`layout.py`)](src/hri_xiangqi/hri_xiangqi/layout.py) · [Driver tay máy (`arm.py`)](src/hri_xiangqi/hri_xiangqi/arm.py) · [Mô hình URDF/SDF (`model.py`)](src/hri_xiangqi/hri_xiangqi/model.py) · [Plugin hút C++ (`suction.cpp`)](src/hri_xiangqi/sim/suction.cpp) · [Thị giác bàn cờ (`vision.py`)](src/hri_xiangqi/hri_xiangqi/vision.py)
+[Ảnh cận cảnh đầu hút](src/hri_xiangqi/docs/dau-hut.png) · [Tổng quan `hri_ur3e_sim`](src/hri_ur3e_sim/README.md) · [Động học & Quỹ đạo (`layout.py`)](src/hri_ur3e_sim/hri_ur3e_sim/layout.py) · [Driver tay máy (`arm.py`)](src/hri_ur3e_sim/hri_ur3e_sim/arm.py) · [Mô hình URDF/SDF (`model.py`)](src/hri_ur3e_sim/hri_ur3e_sim/model.py) · [Plugin hút C++ (`suction.cpp`)](src/hri_ur3e_sim/sim/suction.cpp) · [Thị giác bàn cờ (`vision.py`)](src/hri_ur3e_sim/hri_ur3e_sim/vision.py)
 
 ### 1. Động học ngược 6-DOF & Quỹ đạo mượt (`layout.py`)
 - **Nghiệm giải tích đóng (`joints()`)** cho UR3e theo cấu hình DH chuẩn (`a=0.24355 m`, `b=0.21320 m`, `d4=0.13105 m`, `wrist2=0.08535 m`, `wrist3=0.09210 m`, `shoulder_z=0.15185 m`, `tool=0.122 m`), giữ đầu hút thẳng đứng (cấu hình elbow-up) và kiểm tra chặt giới hạn không gian làm việc (`x ∈ [0.220, 0.436] m`, `|y| ≤ 0.230 m`).
@@ -141,8 +141,8 @@ Phần điều khiển robot được tách biệt qua lớp trừu tượng `Ar
 - **Kiểm tra trạng thái thực tế**: sau mỗi lần thả quân, `verified()` đối chiếu đủ 32 quân qua `/xiangqi/scene` (sai số `< 1.6 mm`, độ thẳng đứng `> 0.996`) trong **3 khung liên tiếp** trước khi xác nhận lượt chơi.
 - **Camera bàn cờ trên cao (`/xiangqi/camera`)**: `BoardVision` hỗ trợ hiệu chuẩn homography (`fit_homography()`), phát hiện che khuất khi tay máy đi ngang qua bàn và đối chiếu màu/vị trí trên 90 giao điểm (cũng là kênh quan sát cho `UrDriverArm`).
 - **Dừng & phục hồi an toàn**: khi đóng cửa sổ trong lúc đang gắp, ứng dụng chờ tay máy thả quân đang giữ rồi mới dừng; khi gặp lỗi tạm thời mà không giữ quân, `SimArm.recover()` xác minh lại toàn bàn qua lệnh `"Thử lại"`.
-- Để xem cận cảnh đầu hút trong RViz khi tay máy nghỉ: mở cấu hình `src/hri_xiangqi/sim/tool.rviz`.
-- Để chạy kiểm thử tay máy vật lý trên Gazebo headless: xem [sim_smoke.py](src/hri_xiangqi/test/sim_smoke.py).
+- Để xem cận cảnh đầu hút trong RViz khi tay máy nghỉ: mở cấu hình `src/hri_ur3e_sim/sim/tool.rviz`.
+- Để chạy kiểm thử tay máy vật lý trên Gazebo headless: xem [sim_smoke.py](src/hri_ur3e_sim/test/sim_smoke.py).
 
 ---
 
@@ -169,24 +169,23 @@ Phần điều khiển robot được tách biệt qua lớp trừu tượng `Ar
 .
 ├── choi_co_tuong.bash            # Điểm khởi chạy chính (ROS 2 + Gazebo + Webcam + GUI)
 ├── src/
-│   ├── hri_xiangqi/              # Ứng dụng cờ tướng, HRI, cảm xúc 4 kênh & điều khiển UR3e
+│   ├── hri_xiangqi/              # Ứng dụng cờ tướng, HRI, cảm xúc 4 kênh & thích ứng Flow
 │   │   ├── hri_xiangqi/
-│   │   │   ├── app.py, view.py, visual.py, debug.py
+│   │   │   ├── app.py, view.py, debug.py
 │   │   │   ├── match.py, dialogue.py, speech.py, coach.py
 │   │   │   ├── adaptation.py     # MoodWindow 4 kênh, speech_sentiment(), adapt(), profile
-│   │   │   ├── game.py           # Fairy-Stockfish & pyffish
-│   │   │   ├── arm.py            # ArmBackend, SimArm, UrDriverArm, recover()
-│   │   │   ├── layout.py         # IK 6-DOF UR3e & trajectory_profile()
-│   │   │   ├── model.py          # Dựng mô hình bàn cờ, 32 quân, đầu hút & UR3e
-│   │   │   └── vision.py         # BoardVision & homography cho /xiangqi/camera
-│   │   ├── sim/                  # Gazebo Fortress: suction.cpp, controllers.yaml, launch, RViz
+│   │   │   └── game.py           # Fairy-Stockfish & pyffish
 │   │   ├── docs/                 # Ảnh minh họa
 │   │   ├── setup.bash            # Cài pyffish, Fairy-Stockfish & build plugin suction C++
-│   │   └── test/                 # Unit tests + sim_smoke.py
-│   ├── hri_face_voice/           # Webcam cục bộ: YuNet + MobileFaceNet 7 lớp + Baseline + yaw
-│   └── hri_caro/                 # Lớp dùng chung cho cờ tướng:
-│       ├── hri_caro/             # live_session.py, playback.py (AEC + ProsodyTracker), player.py, gemini_key.py
-│       └── scripts/              # run_gemini_live.bash, gemini_live_demo.py, live_controller.py
+│   │   └── test/                 # Unit tests (logic, HRI, cảm xúc đa kênh)
+│   ├── hri_ur3e_sim/             # Điều khiển tay máy UR3e & mô phỏng Gazebo Fortress
+│   │   ├── hri_ur3e_sim/         # arm.py, layout.py, model.py, vision.py, visual.py
+│   │   ├── sim/                  # xiangqi.launch.py, suction.cpp, controllers.yaml, RViz
+│   │   └── test/sim_smoke.py     # Kiểm thử vật lý gắp/ăn quân/hoàn tác 32 quân
+│   ├── hri_live_voice/           # Hội thoại Gemini 4 Live, khử vọng AEC & ProsodyTracker
+│   │   ├── hri_live_voice/       # live_session.py, playback.py, player.py, gemini_key.py
+│   │   └── scripts/              # run_gemini_live.bash, gemini_live_worker.py, live_controller.py
+│   └── hri_face_voice/           # Webcam cục bộ: YuNet + MobileFaceNet 7 lớp + Baseline + yaw
 └── README.md
 ```
 
@@ -199,8 +198,8 @@ Phần điều khiển robot được tách biệt qua lớp trừu tượng `Ar
 ```bash
 cd ~/ur3_final_project
 bash src/hri_face_voice/scripts/setup.bash          # Cài venv & tải mô hình khuôn mặt cục bộ
-python3 src/hri_caro/hri_caro/gemini_key.py         # Lưu khóa Gemini API vào keyring (hoặc GEMINI_API_KEY)
-bash src/hri_caro/scripts/run_gemini_live.bash --check
+python3 src/hri_live_voice/hri_live_voice/gemini_key.py         # Lưu khóa Gemini API vào keyring (hoặc GEMINI_API_KEY)
+bash src/hri_live_voice/scripts/run_gemini_live.bash --check
 bash choi_co_tuong.bash
 ```
 
@@ -237,12 +236,12 @@ colcon build --base-paths src --packages-up-to hri_xiangqi --symlink-install
 source install/local_setup.bash
 export XQ_RUNTIME="$PWD/.xiangqi"
 export PYTHONPATH="$XQ_RUNTIME/lib:$PYTHONPATH" PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 PYTHONNOUSERSITE=1
-.hri-face-voice/venv/bin/python -m pytest -q src/hri_xiangqi/test src/hri_caro/test src/hri_face_voice/test
+.hri-face-voice/venv/bin/python -m pytest -q src/hri_xiangqi/test src/hri_live_voice/test src/hri_face_voice/test
 ```
 
 Gợi ý kiểm tra thêm:
 - Lint: `ruff check src/hri_xiangqi`
-- Kiểm thử vật lý Gazebo headless: chạy `src/hri_xiangqi/test/sim_smoke.py` khi mô phỏng đang mở.
+- Kiểm thử vật lý Gazebo headless: chạy `src/hri_ur3e_sim/test/sim_smoke.py` khi mô phỏng đang mở.
 - Lưu ý: khi dùng **chế độ tay máy thật** (`UrDriverArm`), cần cài thêm `ros-humble-ur-msgs` và `ur_robot_driver` đồng thời cấu hình an toàn phần cứng riêng trước khi vận hành.
 
 ## Thành phần mã nguồn mở sử dụng

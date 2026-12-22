@@ -15,8 +15,9 @@ from uuid import uuid4
 
 import pyffish as rules
 
+from hri_ur3e_sim.layout import NAMES, TILES, Transfer, after
+
 from .adaptation import MAX_ELO, MIN_ELO, challenge, clamp, expected, quality
-from .layout import NAMES, TILES, Transfer, after
 
 VARIANT = 'xiangqi'
 INITIAL = rules.start_fen(VARIANT)

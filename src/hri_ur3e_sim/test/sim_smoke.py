@@ -6,7 +6,7 @@ from time import monotonic
 import rclpy
 from rclpy.node import Node
 
-from hri_xiangqi.arm import SimArm
+from hri_ur3e_sim.arm import SimArm
 from hri_xiangqi.match import Match
 
 

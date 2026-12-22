@@ -9,9 +9,8 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from hri_xiangqi.arm import Transfer, after, verified
-from hri_xiangqi.game import Game, evaluate, rank_moves, reset_route
-from hri_xiangqi.layout import (
+from hri_ur3e_sim.arm import Transfer, after, verified
+from hri_ur3e_sim.layout import (
     CLEAR,
     HEIGHT,
     PARK,
@@ -22,6 +21,7 @@ from hri_xiangqi.layout import (
     joints,
     trajectory,
 )
+from hri_xiangqi.game import Game, evaluate, rank_moves, reset_route
 from hri_xiangqi.match import Match
 from hri_xiangqi.speech import classify
 

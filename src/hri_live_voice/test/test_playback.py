@@ -3,13 +3,13 @@
 import numpy as np
 import pytest
 
-from hri_caro.playback import PlaybackGuard
+from hri_live_voice.playback import PlaybackGuard
 
 
 @pytest.fixture
 def guard(monkeypatch):
     clock = [10.0]
-    monkeypatch.setattr('hri_caro.playback.monotonic', lambda: clock[0])
+    monkeypatch.setattr('hri_live_voice.playback.monotonic', lambda: clock[0])
     return PlaybackGuard(), clock
 
 

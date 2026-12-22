@@ -52,7 +52,7 @@ class LiveSession:
         if self.process:
             return
         self.wake_on_input = False
-        script = os.getenv('HRI_CARO_LIVE_SCRIPT') or str(
+        script = os.getenv('HRI_LIVE_SCRIPT') or os.getenv('HRI_CARO_LIVE_SCRIPT') or str(
             Path(__file__).resolve().parents[1] / 'scripts/run_gemini_live.bash'
         )
         args = ['bash', script, '--controller', *self.worker_args]

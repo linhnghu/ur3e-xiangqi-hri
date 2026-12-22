@@ -19,7 +19,7 @@ def _connect_camera_vision(node, match):
     from sensor_msgs.msg import Image
     from std_msgs.msg import String
 
-    from .vision import BoardVision
+    from hri_ur3e_sim.vision import BoardVision
 
     vision = BoardVision()
     pub = node.create_publisher(String, '/xiangqi/vision', 1)
@@ -109,8 +109,8 @@ def main():
     view = game = None
     try:
         if args.sim:
-            from .arm import SimArm
-            from .visual import Visual
+            from hri_ur3e_sim.arm import SimArm
+            from hri_ur3e_sim.visual import Visual
 
             arm = SimArm(node, float(os.getenv('XQ_SPEED', '1.25')))
             visual = Visual(node)

@@ -7,25 +7,26 @@ GEMINI_HOST = 'https://generativelanguage.googleapis.com'
 GEMINI_CHAT_BASE = GEMINI_HOST + '/v1beta/openai'
 
 
-def _store():
+def _store(schema_name='local.hri_xiangqi.Gemini'):
     import gi
     gi.require_version('Secret', '1')
     from gi.repository import Secret
-    schema = Secret.Schema.new('local.hri_caro.Gemini', Secret.SchemaFlags.NONE,
+    schema = Secret.Schema.new(schema_name, Secret.SchemaFlags.NONE,
                                {'endpoint': Secret.SchemaAttributeType.STRING})
     return Secret, schema, {'endpoint': GEMINI_HOST}
 
 
 def load_gemini_key():
-    with suppress(Exception):
-        secret, schema, attrs = _store()
-        # The desktop Secret Service is shared by normal terminals and VS Code Snap.
-        service = secret.Service.get_sync(secret.ServiceFlags.NONE, None)
-        value = service.lookup_sync(schema, attrs, None)
-        if value:
-            text = value.get_text()
-            if text:
-                return text
+    for schema_name in ('local.hri_xiangqi.Gemini', 'local.hri_caro.Gemini'):
+        with suppress(Exception):
+            secret, schema, attrs = _store() if schema_name == 'local.hri_xiangqi.Gemini' else _store(schema_name)
+            # The desktop Secret Service is shared by normal terminals and VS Code Snap.
+            service = secret.Service.get_sync(secret.ServiceFlags.NONE, None)
+            value = service.lookup_sync(schema, attrs, None)
+            if value:
+                text = value.get_text()
+                if text:
+                    return text
     for var in ('GEMINI_API_KEY', 'GOOGLE_API_KEY'):
         env_key = os.environ.get(var, '').strip()
         if env_key and not env_key.startswith('sk-'):

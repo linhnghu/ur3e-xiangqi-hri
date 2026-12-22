@@ -13,20 +13,10 @@ from unittest.mock import MagicMock, Mock, patch
 import numpy as np
 import pytest
 
-from hri_caro.gemini_key import load_gemini_key
 from hri_face_voice.face import ExpressionClassifier, select_primary_face
-from hri_xiangqi.adaptation import INITIAL_ELO, load_profile, save_profile
-from hri_xiangqi.arm import SimArm
-from hri_xiangqi.coach import (
-    board_context,
-    explain_illegal,
-    opening_name,
-    player_appraisal,
-    story_summary,
-)
-from hri_xiangqi.dialogue import introduction, offline_small_talk
-from hri_xiangqi.game import _ENGINE, Game, evaluate, position_command
-from hri_xiangqi.layout import (
+from hri_live_voice.gemini_key import load_gemini_key
+from hri_ur3e_sim.arm import SimArm
+from hri_ur3e_sim.layout import (
     CLEAR,
     HEIGHT,
     JOINTS,
@@ -38,15 +28,25 @@ from hri_xiangqi.layout import (
     joints,
     trajectory_profile,
 )
-from hri_xiangqi.match import Match
-from hri_xiangqi.model import make_meshes
-from hri_xiangqi.speech import classify
-from hri_xiangqi.vision import (
+from hri_ur3e_sim.model import make_meshes
+from hri_ur3e_sim.vision import (
     BoardVision,
     default_projection,
     fit_homography,
     infer_red_move,
 )
+from hri_xiangqi.adaptation import INITIAL_ELO, load_profile, save_profile
+from hri_xiangqi.coach import (
+    board_context,
+    explain_illegal,
+    opening_name,
+    player_appraisal,
+    story_summary,
+)
+from hri_xiangqi.dialogue import introduction, offline_small_talk
+from hri_xiangqi.game import _ENGINE, Game, evaluate, position_command
+from hri_xiangqi.match import Match
+from hri_xiangqi.speech import classify
 
 
 def test_history_aware_position_command_and_persistent_engine_reuse():
@@ -72,7 +72,7 @@ def test_history_aware_position_command_and_persistent_engine_reuse():
 
 
 def test_live_controller_single_option_fast_path():
-    scripts_dir = str(Path(__file__).resolve().parents[2] / 'hri_caro/scripts')
+    scripts_dir = str(Path(__file__).resolve().parents[2] / 'hri_live_voice/scripts')
     if scripts_dir not in sys.path:
         sys.path.insert(0, scripts_dir)
     pytest.importorskip('google.genai')
@@ -204,7 +204,7 @@ def test_tandem_front_rear_traditional_notation():
 
 
 def test_gemini_key_env_fallback(monkeypatch):
-    monkeypatch.setattr('hri_caro.gemini_key._store', Mock(side_effect=RuntimeError('no dbus')))
+    monkeypatch.setattr('hri_live_voice.gemini_key._store', Mock(side_effect=RuntimeError('no dbus')))
     monkeypatch.setenv('GEMINI_API_KEY', 'AIzaSyDummyTestKey123')
     assert load_gemini_key() == 'AIzaSyDummyTestKey123'
 
@@ -231,7 +231,7 @@ def test_blended_quintic_trajectory_profile_and_calibrated_dh():
 
 
 def test_cjk_mesh_generation_works_with_fallback_font(tmp_path):
-    with patch('hri_xiangqi.model.FALLBACK_FONTS', (('/nonexistent/font.ttc', 0),)):
+    with patch('hri_ur3e_sim.model.FALLBACK_FONTS', (('/nonexistent/font.ttc', 0),)):
         make_meshes(tmp_path)
     assert (tmp_path / 'R.stl').stat().st_size > 84
 
@@ -263,7 +263,7 @@ def test_sim_arm_joint_feedback_grasp_retry_and_recovery(monkeypatch):
     arm.scene = scene
     arm.seen = 1e12
     arm.error = 'Lỗi tạm thời'
-    with patch('hri_xiangqi.arm.monotonic', return_value=1e12):
+    with patch('hri_ur3e_sim.arm.monotonic', return_value=1e12):
         assert arm.recover(positions)
         assert arm.error is None and arm.ready(positions)
 
@@ -387,8 +387,8 @@ def test_board_context_in_live_board_and_react_vs_announce():
 
 def _fen_game(fen):
     """Build a Game whose materialized board/positions match a custom Xiangqi FEN."""
+    from hri_ur3e_sim.layout import FILES
     from hri_xiangqi.game import VARIANT, rules
-    from hri_xiangqi.layout import FILES
 
     g = Game()
     g.fen = fen
@@ -571,7 +571,7 @@ def test_visual_baseline_calibration_7class_and_head_pose():
 
 
 def test_prosody_tracker_calibration_and_energy_scoring():
-    from hri_caro.playback import ProsodyTracker
+    from hri_live_voice.playback import ProsodyTracker
 
     def make_tone(amp, freq_hz=220, n_samples=640):
         t = np.arange(n_samples, dtype=np.float32) / 16000.0

@@ -1,8 +1,8 @@
 <?xml version="1.0"?>
 <package format="3">
-  <name>hri_caro</name>
-  <version>0.1.0</version>
-  <description>Shared Gemini Live, audio playback/prosody, and Vietnamese NLP utilities for hri_xiangqi.</description>
+  <name>hri_live_voice</name>
+  <version>1.0.0</version>
+  <description>Gemini 4 Live Vietnamese voice transport, echo cancellation, local prosody, and NLP utilities for UR3e Xiangqi HRI.</description>
   <maintainer email="linh@example.com">Linh</maintainer>
   <license>Apache-2.0</license>
   <exec_depend>rclpy</exec_depend>

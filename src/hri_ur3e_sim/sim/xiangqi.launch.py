@@ -16,7 +16,7 @@ from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
-from hri_xiangqi.model import arm_description, make_world
+from hri_ur3e_sim.model import arm_description, make_world
 
 
 def generate_launch_description():

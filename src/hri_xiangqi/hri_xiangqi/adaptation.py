@@ -6,7 +6,7 @@ from collections import Counter, deque
 from math import log10
 from pathlib import Path
 
-from hri_caro.player import ExpressionWindow, normalize
+from hri_live_voice.player import ExpressionWindow, normalize
 
 MIN_ELO, INITIAL_ELO, MAX_ELO = 600, 1200, 2600
 WINDOW = 15

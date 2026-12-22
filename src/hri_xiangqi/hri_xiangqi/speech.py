@@ -4,8 +4,8 @@ import re
 from concurrent.futures import Future
 from time import monotonic
 
-from hri_caro.live_session import LiveSession, Selection
-from hri_caro.player import (
+from hri_live_voice.live_session import LiveSession, Selection
+from hri_live_voice.player import (
     ACTIONS,
     DISCUSSION,
     NUMBERS,
@@ -15,10 +15,10 @@ from hri_caro.player import (
     normalize,
     reported_mood,
 )
+from hri_ur3e_sim.layout import NAMES
 
 from .coach import board_context, reason, recall, story_summary
 from .game import CELL, PAIR, squares
-from .layout import NAMES
 
 PIECES = dict(zip(['xe', 'ma', 'tuong', 'si', 'voi', 'phao', 'tot', 'chot', 'soai'], 'RHKAECPPK'))
 DIRECTION = {'tien': '+', 'tan': '+', 'len': '+', 'binh': '=', 'ngang': '=', 'thoai': '-', 'lui': '-'}

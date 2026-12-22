@@ -3,8 +3,9 @@
 from collections import defaultdict
 from dataclasses import dataclass
 
+from hri_ur3e_sim.layout import NAMES, TILES
+
 from .game import VARIANT, rules, squares
-from .layout import NAMES, TILES
 
 
 def screen(game, src, dst):

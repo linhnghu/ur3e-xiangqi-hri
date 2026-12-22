@@ -51,7 +51,7 @@ source /opt/ros/humble/setup.bash
 export PYTHONNOUSERSITE=1 ROS_LOCALHOST_ONLY=1 ROS_DOMAIN_ID=154 RMW_IMPLEMENTATION=rmw_fastrtps_cpp LC_ALL=C.UTF-8
 export XQ_RUNTIME="$PWD/.xiangqi" XQ_SPEED="$speed" XQ_OFFLINE="$offline" XQ_AUDIO="$sensors"
 export XQ_DEBUG="$debug" XQ_ELO="$elo"
-export HRI_CARO_LIVE_SCRIPT="$PWD/src/hri_caro/scripts/run_gemini_live.bash"
+export HRI_LIVE_SCRIPT="$PWD/src/hri_live_voice/scripts/run_gemini_live.bash"
 mkdir -p "$XQ_RUNTIME"
 exec 9>"$XQ_RUNTIME/game.lock"
 flock -n 9 || { echo 'Hãy đóng cửa sổ Cờ tướng đang chạy trước khi mở lại.' >&2; exit 1; }
@@ -62,7 +62,7 @@ elif $demo; then
 else
     bash src/hri_xiangqi/setup.bash
 fi
-export PYTHONPATH="$PWD/src/hri_xiangqi:$PWD/src/hri_caro:$PWD/src/hri_face_voice:$XQ_RUNTIME/lib:$PYTHONPATH"
+export PYTHONPATH="$PWD/src/hri_xiangqi:$PWD/src/hri_ur3e_sim:$PWD/src/hri_live_voice:$PWD/src/hri_face_voice:$XQ_RUNTIME/lib:$PYTHONPATH"
 if $sensors || $preview; then
     runtime="$PWD/.hri-face-voice"
     if [[ -x "$runtime/venv/bin/python" ]]; then
@@ -96,5 +96,5 @@ fi
 if $demo; then
     /usr/bin/python3 -m hri_xiangqi.app
 else
-    ros2 launch "$PWD/src/hri_xiangqi/sim/xiangqi.launch.py" "rviz:=$rviz" "gui:=$gui"
+    ros2 launch "$PWD/src/hri_ur3e_sim/sim/xiangqi.launch.py" "rviz:=$rviz" "gui:=$gui"
 fi

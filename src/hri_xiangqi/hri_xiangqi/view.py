@@ -4,10 +4,10 @@ import math
 import tkinter as tk
 from time import monotonic
 
-from hri_caro.player import LEVELS
+from hri_live_voice.player import LEVELS
+from hri_ur3e_sim.layout import FILES, GLYPHS, NAMES, TILES
 
 from .game import squares
-from .layout import FILES, GLYPHS, NAMES, TILES
 
 JADE, SEA, DARK = '#125c51', '#237665', '#103d37'
 INK, MUTED, PAPER = '#19332f', '#59726c', '#fffefa'

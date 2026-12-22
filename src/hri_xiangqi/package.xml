@@ -7,7 +7,8 @@
   <license>Unspecified</license>
   <buildtool_depend>ament_python</buildtool_depend>
   <exec_depend>rclpy</exec_depend>
-  <exec_depend>hri_caro</exec_depend>
+  <exec_depend>hri_live_voice</exec_depend>
+  <exec_depend>hri_ur3e_sim</exec_depend>
   <exec_depend>hri_face_voice</exec_depend>
   <exec_depend>control_msgs</exec_depend>
   <exec_depend>sensor_msgs</exec_depend>

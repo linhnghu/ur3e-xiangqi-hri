@@ -6,7 +6,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from time import monotonic
 
-from hri_caro.player import LEVELS
+from hri_live_voice.player import LEVELS
+from hri_ur3e_sim.layout import Transfer, after
 
 from .adaptation import (
     MAX_ELO,
@@ -21,7 +22,6 @@ from .adaptation import (
 from .coach import advice, board_context, opening_name, player_appraisal, reaction
 from .dialogue import interpret, offline_small_talk, recent
 from .game import Game, evaluate, rank_moves, reset_route
-from .layout import Transfer, after
 from .speech import XiangqiLive, mood_report
 
 

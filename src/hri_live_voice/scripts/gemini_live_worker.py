@@ -1,4 +1,4 @@
-"""Gemini Live transport for standalone checks and the Caro controller."""
+"""Gemini 4 Live transport for standalone checks and the Xiangqi HRI controller."""
 import argparse
 import asyncio
 import os
@@ -12,7 +12,7 @@ from live_controller import LiveController, emit
 # Ubuntu's system Python provides the GI binding used by the login keyring.
 sys.path.append('/usr/lib/python3/dist-packages')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from hri_caro.gemini_key import GEMINI_HOST, load_gemini_key
+from hri_live_voice.gemini_key import GEMINI_HOST, load_gemini_key
 
 
 MODEL = os.environ.get('HRI_GEMINI_LIVE_MODEL', 'gemini-4-live')
@@ -66,7 +66,7 @@ async def send_mic(session, controller=None, playback=None):
     mic = await audio_process(True)
     prosody = None
     if controller:
-        from hri_caro.playback import ProsodyTracker
+        from hri_live_voice.playback import ProsodyTracker
         prosody = ProsodyTracker()
     active = 0
     last_activity = 0
@@ -247,7 +247,7 @@ async def run(key, check, controller=None):
                     return
                 playback = None
                 if not controller or controller.audio:
-                    from hri_caro.playback import PlaybackGuard
+                    from hri_live_voice.playback import PlaybackGuard
                     playback = PlaybackGuard()
                 recv_task = asyncio.create_task(receive(session, False, controller, playback, state))
                 tasks = [recv_task]
@@ -277,8 +277,8 @@ def main():
     parser = argparse.ArgumentParser(description='Gemini Live')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--check', action='store_true', help='Gửi một câu mẫu, không mở mic hay loa')
-    mode.add_argument('--controller', action='store_true', help='Kết nối cửa sổ Caro qua stdin/stdout')
-    parser.add_argument('--silent', action='store_true', help='Không mở mic và loa trong cửa sổ Caro')
+    mode.add_argument('--controller', action='store_true', help='Kết nối cửa sổ Cờ tướng qua stdin/stdout')
+    parser.add_argument('--silent', action='store_true', help='Không mở mic và loa trong cửa sổ Cờ tướng')
     parser.add_argument('--xiangqi', action='store_true')
     args = parser.parse_args()
     controller = None
@@ -294,7 +294,7 @@ def main():
     try:
         key = load_gemini_key()
         if not key:
-            error('Chưa có khóa. Chạy python3 src/hri_caro/hri_caro/gemini_key.py')
+            error('Chưa có khóa. Chạy python3 src/hri_live_voice/hri_live_voice/gemini_key.py')
             return 1
         if not controller:
             print(f'Đang kết nối {MODEL}…', flush=True)
