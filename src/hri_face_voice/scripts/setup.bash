@@ -40,6 +40,26 @@ if [[ ! -f "$gesture" ]] || ! printf '%s  %s\n' "$gesture_sha" "$gesture" | sha2
     mv "$gesture.part" "$gesture"
 fi
 
+hsemotion="$runtime/models/enet_b0_8_va_mtl.onnx"
+hsemotion_sha=c43e056ad388d4a8dc911832b8291435b2af537f967e5870ebd731574ec7e812
+if [[ ! -f "$hsemotion" ]] || ! printf '%s  %s\n' "$hsemotion_sha" "$hsemotion" | sha256sum --check --status; then
+    curl -fsSL --retry 2 \
+        https://github.com/HSE-asavchenko/face-emotion-recognition/raw/main/models/affectnet_emotions/onnx/enet_b0_8_va_mtl.onnx \
+        -o "$hsemotion.part"
+    printf '%s  %s\n' "$hsemotion_sha" "$hsemotion.part" | sha256sum --check
+    mv "$hsemotion.part" "$hsemotion"
+fi
+
+landmarker="$runtime/models/face_landmarker.task"
+landmarker_sha=64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff
+if [[ ! -f "$landmarker" ]] || ! printf '%s  %s\n' "$landmarker_sha" "$landmarker" | sha256sum --check --status; then
+    curl -fsSL --retry 2 \
+        https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task \
+        -o "$landmarker.part"
+    printf '%s  %s\n' "$landmarker_sha" "$landmarker.part" | sha256sum --check
+    mv "$landmarker.part" "$landmarker"
+fi
+
 HF_HUB_DISABLE_XET=1 "$runtime/venv/bin/python" - "$runtime/models/faster-whisper-small" <<'PY'
 from pathlib import Path
 import sys

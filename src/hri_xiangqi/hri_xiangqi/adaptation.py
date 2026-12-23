@@ -11,7 +11,16 @@ from hri_live_voice.player import ExpressionWindow, normalize
 MIN_ELO, INITIAL_ELO, MAX_ELO = 600, 1200, 2600
 WINDOW = 15
 LABELS = ('vui', 'binh_thuong', 'buon')
-VISUAL_LABELS = ('vui', 'ngac_nhien', 'binh_thuong', 'cang_thang', 'buon')
+VISUAL_LABELS = (
+    'vui',
+    'ngac_nhien',
+    'tap_trung',
+    'binh_thuong',
+    'lo_lang',
+    'cang_thang',
+    'buon',
+    'met_moi',
+)
 CHANNEL_WEIGHTS = {'visual': 0.40, 'speech': 0.35, 'prosody': 0.15, 'pacing': 0.10}
 VALENCE_WEIGHTS = {'visual': 0.45, 'speech': 0.40, 'prosody': 0.05, 'pacing': 0.10}
 AROUSAL_WEIGHTS = {'visual': 0.25, 'speech': 0.20, 'prosody': 0.35, 'pacing': 0.20}
@@ -22,21 +31,34 @@ SMOOTHED_SOURCES = frozenset(('camera', 'multimodal', 'speech', 'prosody', 'paci
 
 _REPORT_VA = {
     'vui': (0.90, 0.45),
+    'phan_khich': (0.88, 0.85),
+    'ngac_nhien': (0.25, 0.80),
+    'tap_trung': (0.05, 0.15),
     'binh_thuong': (0.00, 0.00),
+    'boi_roi': (-0.15, 0.35),
+    'lo_lang': (-0.62, 0.70),
     'buon': (-0.90, -0.45),
     'cang_thang': (-0.65, 0.70),
     'met': (-0.45, -0.80),
     'chan': (-0.30, -0.75),
 }
 _TAG_AROUSAL = {
+    'phan_khich': 0.85,
     'hao_hung': 0.75,
+    'ngac_nhien': 0.80,
     'tich_cuc': 0.35,
+    'boi_roi': 0.35,
+    'lo_lang': 0.70,
     'cang_thang': 0.70,
     'met': -0.80,
     'chan': -0.70,
     'tram': -0.60,
+    'excited': 0.85,
+    'surprised': 0.80,
     'flow': 0.40,
+    'focused': 0.15,
     'confused': 0.30,
+    'anxious': 0.70,
     'frustrated': 0.65,
     'bored': -0.60,
     'balanced': 0.00,
@@ -45,7 +67,11 @@ _TAG_AROUSAL = {
 
 _REPORT_MAP = {
     'vui': (100, 'vui', 'flow'),
+    'phan_khich': (95, 'vui', 'excited'),
+    'ngac_nhien': (64, 'binh_thuong', 'surprised'),
     'binh_thuong': (50, 'binh_thuong', 'balanced'),
+    'boi_roi': (44, 'binh_thuong', 'confused'),
+    'lo_lang': (22, 'buon', 'anxious'),
     'buon': (0, 'buon', 'frustrated'),
     'cang_thang': (15, 'buon', 'frustrated'),
     'met': (25, 'buon', 'tired'),
@@ -53,6 +79,19 @@ _REPORT_MAP = {
 }
 
 _SENTIMENT_CUES = (
+    (
+        92,
+        'phan_khich',
+        (
+            'qua dinh',
+            'suong qua',
+            'thang chac roi',
+            'phê qua',
+            'phe qua',
+            'chuan qua dinh',
+            'tuyet cu meo',
+        ),
+    ),
     (
         88,
         'hao_hung',
@@ -93,7 +132,26 @@ _SENTIMENT_CUES = (
             'vui nhi',
             'cam on may',
             'de thuong qua',
+            'do cang',
+            'bot cang',
+            'het buon',
+            'khoe hon roi',
         ),
+    ),
+    (
+        64,
+        'ngac_nhien',
+        ('ua', 'o hay', 'bat ngo qua', 'troi dat', 'khong ngo', 'ao that'),
+    ),
+    (
+        42,
+        'boi_roi',
+        ('roi qua', 'lu qua', 'kho hieu', 'phan van', 'khong hieu sao', 'chua hieu'),
+    ),
+    (
+        24,
+        'lo_lang',
+        ('lo qua', 'hoi hop', 'so mat', 'run qua', 'so qua', 'lo lang'),
     ),
     (
         18,
@@ -130,13 +188,24 @@ _SENTIMENT_CUES = (
     (
         32,
         'chan',
-        ('chan qua', 'chan the', 'de qua', 'nhat qua', 'buon te', 'khong vui'),
+        ('chan qua', 'chan the', 'de qua', 'nhat qua', 'buon te', 'khong vui', 'chang vui'),
     ),
     (
         35,
         'cang_thang',
-        ('haiz', 'troi oi', 'oi troi', 'kho nhi', 'cang qua', 'cang nhi'),
+        ('haiz', 'troi oi', 'oi troi', 'kho nhi', 'cang qua', 'cang nhi', 'khong hay', 'chang hay'),
     ),
+)
+
+_NEGATION_PREFIX = re.compile(r'\b(?:khong|ko|chang|chua|dau co|chang he)\s+$')
+_NEUTRAL_CMD_RE = re.compile(
+    r'^(?:(?:may oi|ban oi)\s+)?'
+    r'(?:(?:phao|ma|xe|tot|chot|tuong|si|voi)\s+[1-9]\s+(?:tien|tan|len|binh|ngang|thoai|lui)\s+[1-9]|'
+    r'[a-i](?:10|[1-9])\s*(?:sang|den|toi|qua|->|-)?\s*[a-i](?:10|[1-9])|'
+    r'hoan tac|di lai|goi y|don ban|xep lai ban|van moi|dau hang|xin thua|do minh|dap an|'
+    r'tat loa|bat loa|tiep tuc|choi lai|choi het suc|choi can bang|nhuong minh|tu dong|'
+    r'ben trai|ben phai|ok|duoc|u|um|vang|co|khong)'
+    r'(?:\s+(?:di|nhe|nha|may|ban|a|voi))?$'
 )
 
 
@@ -144,24 +213,53 @@ def clamp(value, low=MIN_ELO, high=MAX_ELO):
     return max(low, min(high, value))
 
 
-def speech_sentiment(text):
-    """Score Vietnamese conversational affect cues. Return None for neutral moves or questions."""
+def speech_sentiment_details(text, *, use_onnx=True):
+    """Analyze Vietnamese conversational affect with negation-aware lexicon + optional INT8 ONNX."""
     if not text or not isinstance(text, str):
         return None
     plain = normalize(text).rstrip('.,?!…').strip()
-    if not plain or re.match(r'^(?:ban|may) co ', plain):
+    if not plain or re.match(r'^(?:ban|may) co ', plain) or _NEUTRAL_CMD_RE.fullmatch(plain):
         return None
     hits = []
     for score, tag, phrases in _SENTIMENT_CUES:
         for phrase in phrases:
-            if re.search(rf'\b{re.escape(phrase)}\b', plain):
+            match = re.search(rf'\b{re.escape(phrase)}\b', plain)
+            if not match:
+                continue
+            prefix = plain[: match.start()]
+            # Invert positive phrases directly negated (e.g. "không hay", "chẳng vui").
+            if score >= 65 and not phrase.startswith(('khong', 'chang', 'het', 'do', 'bot')) and _NEGATION_PREFIX.search(prefix):
+                hits.append((30, 'cang_thang'))
+            else:
                 hits.append((score, tag))
-                break
-    if not hits:
+            break
+    if hits:
+        avg_score = round(clamp(sum(s for s, _ in hits) / len(hits), 5, 95))
+        strongest_tag = max(hits, key=lambda item: abs(item[0] - 50))[1]
+        return {
+            'score': int(avg_score),
+            'tag': strongest_tag,
+            'valence': round(clamp((avg_score - 50.0) / 50.0, -1.0, 1.0), 3),
+            'arousal': round(float(_TAG_AROUSAL.get(strongest_tag, 0.0)), 3),
+            'confidence': 0.85,
+            'source': 'lexicon',
+        }
+    if not use_onnx:
         return None
-    avg_score = round(clamp(sum(s for s, _ in hits) / len(hits), 5, 95))
-    strongest_tag = max(hits, key=lambda item: abs(item[0] - 50))[1]
-    return avg_score, strongest_tag
+    try:
+        from .text_emotion import get_text_emotion_classifier
+
+        return get_text_emotion_classifier().predict(text)
+    except (ImportError, OSError, RuntimeError, ValueError):
+        return None
+
+
+def speech_sentiment(text):
+    """Score Vietnamese conversational affect cues. Return None for neutral moves or questions."""
+    det = speech_sentiment_details(text, use_onnx=False)
+    if det is None:
+        return None
+    return det['score'], det['tag']
 
 
 def _recency_average(entries, now, ttl):
@@ -211,10 +309,37 @@ class MoodWindow(ExpressionWindow):
         self.prosody_samples = deque(maxlen=20)
         self.behavior_events = deque(maxlen=20)
         self.state_history = deque(maxlen=6)
+        self.visual_details = deque(maxlen=40)
 
-    def add_speech(self, score, now, tag='', *, confidence=0.82):
+    def add_visual_detail(self, detail, now):
+        """Record continuous HSEmotion / MediaPipe blendshape telemetry alongside label."""
+        if not isinstance(detail, dict):
+            return
+        label = str(detail.get('label', 'khong_ro'))
+        self.add(label, now)
+        if label not in VISUAL_LABELS:
+            return
+        self.visual_details.append(
+            (
+                float(now),
+                clamp(float(detail.get('valence', 0.0)), -1.0, 1.0),
+                clamp(float(detail.get('arousal', 0.0)), -1.0, 1.0),
+                clamp(float(detail.get('confidence', 0.6)), 0.25, 1.0),
+                clamp(float(detail.get('fatigue', 0.0)), 0.0, 1.0),
+                clamp(float(detail.get('focus', 0.0)), 0.0, 1.0),
+            )
+        )
+
+    def add_speech(self, score, now, tag='', *, arousal=None, confidence=0.82):
+        resolved_arousal = float(arousal) if arousal is not None else _TAG_AROUSAL.get(tag, 0.0)
         self.speech_samples.append(
-            (float(now), clamp(float(score), 0, 100), str(tag), _TAG_AROUSAL.get(tag, 0.0), float(confidence))
+            (
+                float(now),
+                clamp(float(score), 0, 100),
+                str(tag),
+                clamp(resolved_arousal, -1.0, 1.0),
+                float(confidence),
+            )
         )
 
     def add_prosody(self, score, now, tag='', *, arousal=None, confidence=0.75):
@@ -252,9 +377,12 @@ class MoodWindow(ExpressionWindow):
         visual_valence = None
         visual_arousal = None
         visual_conf = 0.0
+        visual_fatigue = 0.0
+        visual_focus = 0.0
         visual_hint = 'khong_ro'
         visual_reason = 'no_signal'
         slow = False
+        recent_details = [d for d in self.visual_details if 0 <= now - d[0] <= WINDOW]
         if valid and now - valid[-1][0] <= 2:
             if n < 10 or span < 5:
                 visual_reason = 'warming'
@@ -264,25 +392,44 @@ class MoodWindow(ExpressionWindow):
                 v_sum = (
                     counts['vui']
                     + 0.5 * counts['ngac_nhien']
+                    - 0.65 * counts['lo_lang']
                     - 0.8 * counts['cang_thang']
                     - counts['buon']
+                    - 0.45 * counts['met_moi']
                 )
                 a_sum = (
                     0.45 * counts['vui']
                     + 0.85 * counts['ngac_nhien']
+                    + 0.15 * counts['tap_trung']
+                    + 0.70 * counts['lo_lang']
                     + 0.75 * counts['cang_thang']
                     - 0.45 * counts['buon']
+                    - 0.80 * counts['met_moi']
                     - 0.10 * counts['binh_thuong']
                 )
-                visual_score = round(clamp(50 + 50 * v_sum / n, 0, 100))
-                visual_valence = round(clamp(v_sum / n, -1.0, 1.0), 3)
-                visual_arousal = round(clamp(a_sum / n, -1.0, 1.0), 3)
-                neg_tail = sum(lbl in ('buon', 'cang_thang') for lbl in tail)
+                if recent_details and now - recent_details[-1][0] <= 2.5 and len(recent_details) >= 3:
+                    w_sum = sum(d[3] for d in recent_details)
+                    visual_valence = round(clamp(sum(d[1] * d[3] for d in recent_details) / w_sum, -1.0, 1.0), 3)
+                    visual_arousal = round(clamp(sum(d[2] * d[3] for d in recent_details) / w_sum, -1.0, 1.0), 3)
+                    visual_fatigue = round(sum(d[4] for d in recent_details[-6:]) / len(recent_details[-6:]), 3)
+                    visual_focus = round(sum(d[5] for d in recent_details[-6:]) / len(recent_details[-6:]), 3)
+                    mean_det_conf = w_sum / len(recent_details)
+                    visual_score = round(clamp(50.0 + 50.0 * visual_valence, 0, 100))
+                else:
+                    visual_score = round(clamp(50 + 50 * v_sum / n, 0, 100))
+                    visual_valence = round(clamp(v_sum / n, -1.0, 1.0), 3)
+                    visual_arousal = round(clamp(a_sum / n, -1.0, 1.0), 3)
+                    mean_det_conf = 1.0
+                neg_tail = sum(lbl in ('buon', 'cang_thang', 'lo_lang', 'met_moi') for lbl in tail)
                 pos_tail = sum(lbl in ('vui', 'ngac_nhien') for lbl in tail)
-                dominant_tail = max(pos_tail, neg_tail, tail.count('binh_thuong')) / max(1, len(tail))
+                neu_tail = sum(lbl in ('binh_thuong', 'tap_trung') for lbl in tail)
+                dominant_tail = max(pos_tail, neg_tail, neu_tail) / max(1, len(tail))
                 coverage = n / max(1, len(recent))
                 visual_conf = round(
-                    max(0.25, min(1.0, coverage * min(1.0, span / 8.0) * (0.65 + 0.35 * dominant_tail))),
+                    max(
+                        0.25,
+                        min(1.0, coverage * min(1.0, span / 8.0) * (0.65 + 0.35 * dominant_tail) * (0.55 + 0.45 * mean_det_conf)),
+                    ),
                     3,
                 )
                 if baseline_think is None and last_grade is None:
@@ -491,25 +638,37 @@ class MoodWindow(ExpressionWindow):
             stuck_repeat = 'confused' in recent_states or 'frustrated' in recent_states
             high_think = (ratio is not None and ratio >= 1.35) or thinking >= 18
             challenging = ch_elo >= 1350 or in_check
-            if speech_tag == 'met' or (
-                prosody_tag == 'tram' and pacing_tag != 'flow' and score is not None and score <= 45
+            if (
+                speech_tag == 'met'
+                or counts['met_moi'] >= 3
+                or visual_fatigue >= 0.45
+                or (prosody_tag == 'tram' and pacing_tag != 'flow' and score is not None and score <= 45)
             ):
                 affect_state = 'tired'
             elif speech_tag == 'chan' or pacing_tag == 'bored' or (away_labels >= 6 and (score is None or score < 55)):
                 affect_state = 'bored'
             elif (
-                high_think
-                and challenging
-                and -0.35 <= fused_valence <= 0.20
-                and fused_arousal >= 0.0
-                and score is not None
-                and score >= 38
-                and (b_counts['blunder'] + b_counts['undo'] + b_counts['hint'] <= 1)
-                and not stuck_repeat
-                and speech_tag != 'cang_thang'
+                (speech_tag == 'boi_roi' and not stuck_repeat)
+                or (
+                    high_think
+                    and challenging
+                    and -0.35 <= fused_valence <= 0.20
+                    and fused_arousal >= 0.0
+                    and score is not None
+                    and score >= 38
+                    and (b_counts['blunder'] + b_counts['undo'] + b_counts['hint'] <= 1)
+                    and not stuck_repeat
+                    and speech_tag != 'cang_thang'
+                )
             ):
                 # D'Mello & Graesser (2012): productive confusion precedes frustration.
                 affect_state = 'confused'
+            elif speech_tag == 'lo_lang' or counts['lo_lang'] >= 3:
+                affect_state = 'anxious'
+            elif speech_tag == 'ngac_nhien' or (
+                counts['ngac_nhien'] >= 3 and counts['cang_thang'] < 2 and counts['buon'] < 2
+            ):
+                affect_state = 'surprised'
             elif (
                 (score is not None and score < 40)
                 or counts['cang_thang'] >= 4
@@ -517,8 +676,14 @@ class MoodWindow(ExpressionWindow):
                 or (high_think and challenging and stuck_repeat and fused_valence < 0.0)
             ):
                 affect_state = 'frustrated'
+            elif speech_tag == 'phan_khich' or (
+                fused_valence >= 0.65 and fused_arousal >= 0.65 and (counts['ngac_nhien'] >= 1 or eval_swing >= 150)
+            ):
+                affect_state = 'excited'
             elif (score is not None and score >= 60) or (pacing_tag == 'flow' and (score is None or score >= 45)):
                 affect_state = 'flow'
+            elif counts['tap_trung'] >= 4 or (visual_focus >= 0.55 and -0.20 <= fused_valence <= 0.25):
+                affect_state = 'focused'
             else:
                 affect_state = 'balanced'
 
@@ -530,6 +695,9 @@ class MoodWindow(ExpressionWindow):
             'neutral_labels': counts['binh_thuong'],
             'tense_labels': counts['cang_thang'],
             'surprise_labels': counts['ngac_nhien'],
+            'anxious_labels': counts['lo_lang'],
+            'tired_labels': counts['met_moi'],
+            'focused_labels': counts['tap_trung'],
             'away_labels': away_labels,
             'span_seconds': round(span, 1),
             'thinking_seconds': int(max(0, thinking)),
@@ -618,8 +786,12 @@ def adapt(observation, rating, override, previous=None):
     elif hint == 'buon':
         delta = -9 * (40 - score)
     if override == 'auto' and source != 'default':
-        if affect == 'confused':
+        if affect in ('confused', 'focused', 'surprised'):
             delta = 0
+        elif affect == 'anxious' and delta == 0:
+            delta = -80
+        elif affect == 'excited' and delta >= 0:
+            delta = max(delta, 80)
         elif affect == 'bored' and delta == 0:
             delta = 100
         elif affect == 'tired' and score is not None and score < 45 and delta > -120:

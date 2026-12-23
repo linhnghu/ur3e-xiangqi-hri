@@ -74,7 +74,8 @@ if $sensors || $preview; then
         camera_cmd=("$runtime/venv/bin/python" -m hri_face_voice.sender --ros-args
             -p "model_dir:=$runtime/models" -p "camera_index:=$camera"
             -p "face_preview:=$preview" -p speech:=false -p publish_pcm:=false -p conversation:=false
-            -r /hri/expression:=/xiangqi/expression)
+            -r /hri/expression:=/xiangqi/expression
+            -r /hri/expression_detail:=/xiangqi/expression_detail)
         if $camera_only; then
             exec "${camera_cmd[@]}"
         fi
@@ -94,7 +95,11 @@ if $sensors; then
     echo 'Gemini Live nhận âm thanh mic. Dừng Live để ngắt mic. Biểu cảm được xử lý tại máy.'
 fi
 if $demo; then
-    /usr/bin/python3 -m hri_xiangqi.app
+    app_py="/usr/bin/python3"
+    if [[ -x "$PWD/.hri-face-voice/venv/bin/python" ]]; then
+        app_py="$PWD/.hri-face-voice/venv/bin/python"
+    fi
+    "$app_py" -m hri_xiangqi.app
 else
     ros2 launch "$PWD/src/hri_ur3e_sim/sim/xiangqi.launch.py" "rviz:=$rviz" "gui:=$gui"
 fi

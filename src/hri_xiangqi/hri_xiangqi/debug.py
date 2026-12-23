@@ -18,8 +18,12 @@ REASONS = {
     'fused': 'Kết hợp đa kênh tự động.',
 }
 AFFECT_STATES = {
+    'excited': ('Phấn khích', '#1b8a5a'),
     'flow': ('Hào hứng / Flow', SEA),
+    'surprised': ('Bất ngờ', '#2f8a9c'),
+    'focused': ('Tập trung sâu', '#4f7cac'),
     'confused': ('Bối rối tích cực', '#c28b2c'),
+    'anxious': ('Lo lắng', '#b8763b'),
     'frustrated': ('Căng thẳng', '#b56641'),
     'bored': ('Chán / Êm', AMBER),
     'tired': ('Mệt mỏi', '#6d7a8c'),
@@ -46,7 +50,17 @@ EXCLUDED = {
     'unavailable': 'Thiếu dữ liệu phân tích',
     'uninformative': 'Thế cờ ít phân biệt trình độ',
 }
-LABELS = {'vui': 'Vui', 'buon': 'Buồn', 'binh_thuong': 'Cân bằng', 'khong_ro': 'Chưa rõ'}
+LABELS = {
+    'vui': 'Vui',
+    'buon': 'Buồn',
+    'binh_thuong': 'Cân bằng',
+    'tap_trung': 'Tập trung',
+    'ngac_nhien': 'Bất ngờ',
+    'lo_lang': 'Lo lắng',
+    'cang_thang': 'Căng thẳng',
+    'met_moi': 'Mệt mỏi',
+    'khong_ro': 'Chưa rõ',
+}
 MODES = {'auto': 'Tự động', 'easy': 'Nhẹ nhàng', 'normal': 'Cân bằng', 'hard': 'Hết sức'}
 
 

@@ -130,6 +130,19 @@ def main():
                 lambda msg: game.mood.add(msg.data, monotonic()),
                 QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT),
             )
+
+            def _on_expression_detail(msg):
+                try:
+                    game.mood.add_visual_detail(json.loads(msg.data), monotonic())
+                except ValueError:
+                    return
+
+            node.create_subscription(
+                String,
+                '/xiangqi/expression_detail',
+                _on_expression_detail,
+                QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT),
+            )
             if args.sim:
                 _connect_camera_vision(node, game)
         view = View(game)

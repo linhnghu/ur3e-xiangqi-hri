@@ -1,5 +1,6 @@
 from array import array
 from contextlib import closing
+import json
 import os
 from pathlib import Path
 from queue import Empty, Full, Queue, SimpleQueue
@@ -38,6 +39,7 @@ class Sender(Node):
         self.declare_parameter('speech_energy_threshold', DEFAULT_ENERGY_THRESHOLD)
         self.declare_parameter('speech_hotwords', '')
         self.face_pub = self.create_publisher(String, '/hri/expression', 1)
+        self.detail_pub = self.create_publisher(String, '/hri/expression_detail', 1)
         self.action_pub = None
         if self.get_parameter('surrender_gesture').value:
             self.action_pub = self.create_publisher(String, '/hri/action', 10)
@@ -108,11 +110,18 @@ class Sender(Node):
                         surrender, two_palms, hands = detector.update(frame, self.classifier.nose_y)
                     self.latest_frame = (frame, label, two_palms, hands)
                     self.face_pub.publish(String(data=label))
+                    detail = dict(getattr(self.classifier, 'last_detail', {}) or {})
+                    if detail:
+                        detail.pop('probs', None)
+                        detail['label'] = label
+                        self.detail_pub.publish(String(data=json.dumps(detail, ensure_ascii=False)))
                     if surrender:
                         self.action_pub.publish(String(data='dau_hang'))
         finally:
             if detector is not None:
                 detector.close()
+            if hasattr(self.classifier, 'close'):
+                self.classifier.close()
 
     def capture_audio(self):
         command = [

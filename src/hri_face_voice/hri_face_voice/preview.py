@@ -62,9 +62,12 @@ class CameraPreview:
             names = {
                 'vui': 'Vui',
                 'ngac_nhien': 'Hào hứng',
+                'tap_trung': 'Tập trung',
                 'binh_thuong': 'Bình thường',
+                'lo_lang': 'Lo lắng',
                 'cang_thang': 'Căng thẳng',
                 'buon': 'Buồn',
+                'met_moi': 'Mệt mỏi',
                 'mat_tap_trung': 'Mất tập trung',
                 'khong_ro': 'Chưa rõ',
             }

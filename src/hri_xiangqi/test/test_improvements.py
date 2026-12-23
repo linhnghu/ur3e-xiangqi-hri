@@ -1123,3 +1123,126 @@ def test_live_controller_echo_chunk_allows_leading_fillers_and_rejects_inverted_
     c.echo = 'Ừ, bạn đầu hàng nên mình nhận ván thắng này nhé.'
     c.transcript = 'Chúc mừng bạn thắng'
     assert c.echo_chunk(b'1234') == b''
+
+
+def test_comprehensive_hsemotion_blendshapes_text_negation_prosody_v3_and_10_states():
+    from hri_face_voice.face import (
+        BaselineCalibrator,
+        BlendshapeTracker,
+        ExpressionClassifier,
+    )
+    from hri_live_voice.playback import ProsodyTracker, _spectral_centroid
+    from hri_xiangqi.adaptation import MoodWindow, adapt, speech_sentiment_details
+    from hri_xiangqi.debug import AFFECT_STATES, LABELS
+    from hri_xiangqi.text_emotion import get_text_emotion_classifier
+
+    # 1. HSEmotion 10-dim output (8 logits + valence + arousal) + BlendshapeTracker fatigue/focus.
+    clf = ExpressionClassifier.__new__(ExpressionClassifier)
+    clf.min_confidence = 0.45
+    clf.baseline = BaselineCalibrator()
+    clf.blendshapes = BlendshapeTracker(window=5)
+    # Fear logit dominates index 3 -> 'lo_lang'.
+    raw_fear = np.array([0.0, 0.0, 0.0, 4.0, 0.0, 0.0, 0.0, 0.0, -0.60, 0.72], dtype=np.float32)
+    det_fear = clf.classify_hsemotion_outputs(raw_fear)
+    assert det_fear['label'] == 'lo_lang' and det_fear['valence'] < -0.5 and det_fear['arousal'] > 0.6
+
+    # Focused brow-down + neutral/borderline sad separates 'tap_trung' from sadness!
+    raw_border_sad = np.array([0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 2.2, 0.0, -0.25, 0.05], dtype=np.float32)
+    focus_bs = {'browDownLeft': 0.35, 'browDownRight': 0.35, 'mouthSmileLeft': 0.0, 'mouthSmileRight': 0.0}
+    for _ in range(4):
+        det_focus = clf.classify_hsemotion_outputs(raw_border_sad, focus_bs)
+    assert det_focus['label'] == 'tap_trung' and det_focus['focus'] >= 0.55
+
+    # PERCLOS blinking triggers visual fatigue 'met_moi' with low arousal.
+    bs_tired = BlendshapeTracker(window=5)
+    for _ in range(5):
+        out_t = bs_tired.update({'eyeBlinkLeft': 0.8, 'eyeBlinkRight': 0.8, 'jawOpen': 0.0})
+    assert out_t['fatigue'] >= 0.45
+
+    # 50/50 Ensemble (HSEmotion + MobileFaceNet) outputs shared 6-class label including 'lo_lang'.
+    mfn_fear = np.array([0.02, 0.01, 0.82, 0.02, 0.08, 0.03, 0.02], dtype=np.float32)
+    ens_det = clf.classify_ensemble_outputs(raw_fear, mfn_fear)
+    assert ens_det['backend'] == 'ensemble' and ens_det['label'] == 'lo_lang'
+    assert ens_det['valence'] < -0.5 and ens_det['arousal'] > 0.6
+
+    # 2. Negation-aware Vietnamese lexicon + new expanded tags + 0% FPR on Xiangqi moves.
+    neg_happy = speech_sentiment_details('Nước này không hay chút nào', use_onnx=False)
+    assert neg_happy is not None and neg_happy['score'] < 40 and neg_happy['tag'] == 'cang_thang'
+    relief = speech_sentiment_details('Đỡ căng hơn rồi', use_onnx=False)
+    assert relief is not None and relief['score'] > 60
+    assert speech_sentiment_details('Lo quá, sợ mất Xe', use_onnx=False)['tag'] == 'lo_lang'
+    assert speech_sentiment_details('Rối quá, chưa hiểu nước này', use_onnx=False)['tag'] == 'boi_roi'
+    assert speech_sentiment_details('Pháo 2 bình 5') is None
+    assert speech_sentiment_details('Hoàn tác') is None
+    if get_text_emotion_classifier().available:
+        assert speech_sentiment_details('Mình buồn lắm luôn á') is not None
+
+    # 3. ProsodyTracker v3 spectral centroid + speaker-normalized Z-score.
+    t = np.arange(640, dtype=np.float32) / 16000.0
+    low_tone = 1200.0 * np.sin(2.0 * np.pi * 180.0 * t)
+    high_tone = 3800.0 * np.sin(2.0 * np.pi * 900.0 * t)
+    c_lo = _spectral_centroid(low_tone)
+    c_hi = _spectral_centroid(high_tone)
+    assert c_lo is not None and c_hi is not None and c_hi > c_lo
+    tr = ProsodyTracker()
+    for _ in range(2):
+        for _ in range(10):
+            tr.feed(low_tone.astype('<i2').tobytes())
+        for _ in range(ProsodyTracker.END_SILENCE_FRAMES):
+            tr.feed(bytes(1280))
+    for _ in range(12):
+        tr.feed(high_tone.astype('<i2').tobytes())
+    res = None
+    for _ in range(ProsodyTracker.END_SILENCE_FRAMES):
+        res = tr.feed(bytes(1280)) or res
+    assert res is not None and res['calibrated'] and res['spectral_centroid_hz'] is not None
+    assert res['score'] >= 65 and res['tag'] == 'hao_hung'
+
+    # 4. Expanded 10-state MoodWindow + add_visual_detail + adapt + tone + DebugView dicts.
+    w_det = MoodWindow()
+    for i in range(14):
+        w_det.add_visual_detail(
+            {
+                'label': 'tap_trung',
+                'valence': 0.02,
+                'arousal': 0.15,
+                'confidence': 0.85,
+                'fatigue': 0.0,
+                'focus': 0.80,
+            },
+            50 - (13 - i) * 0.5,
+        )
+    obs_f = w_det.observe(50, 10)
+    assert obs_f['affect_state'] == 'focused'
+    assert adapt(obs_f, None, 'auto')['emotion_delta'] == 0
+
+    w_anx = MoodWindow()
+    w_anx.add_speech(24, 49, 'lo_lang')
+    obs_a = w_anx.observe(50, 5)
+    assert obs_a['affect_state'] == 'anxious'
+
+    w_exc = MoodWindow()
+    w_exc.add_speech(92, 49, 'phan_khich')
+    obs_e = w_exc.observe(50, 5)
+    assert obs_e['affect_state'] == 'excited'
+    assert adapt(obs_e, None, 'auto')['emotion_delta'] >= 80
+
+    w_sur = MoodWindow()
+    w_sur.add_speech(64, 49, 'ngac_nhien')
+    assert w_sur.observe(50, 5)['affect_state'] == 'surprised'
+
+    for key in (
+        'excited',
+        'flow',
+        'surprised',
+        'focused',
+        'confused',
+        'anxious',
+        'frustrated',
+        'bored',
+        'tired',
+        'balanced',
+    ):
+        assert key in AFFECT_STATES
+    for key in ('tap_trung', 'lo_lang', 'met_moi', 'ngac_nhien'):
+        assert key in LABELS

@@ -17,7 +17,7 @@ from .adaptation import (
     grade,
     load_profile,
     save_profile,
-    speech_sentiment,
+    speech_sentiment_details,
 )
 from .coach import (
     advice,
@@ -254,8 +254,10 @@ class Match:
         affect = self.observe().get('affect_state', 'balanced')
         if affect == 'tired':
             return float(min(95.0, round(base * 1.35)))
-        if affect == 'confused':
+        if affect in ('confused', 'focused'):
             return float(min(90.0, round(base * 1.25)))
+        if affect == 'anxious':
+            return float(max(28.0, round(base * 0.85)))
         return base
 
     def tone(self):
@@ -273,6 +275,14 @@ class Match:
             base = 'Giọng nhẹ nhàng, êm dịu, nói ngắn gọn để người chơi đỡ mệt, không giục.'
         elif affect == 'confused':
             base = 'Giọng điềm tĩnh, khuyến khích nhẹ, để người chơi có không gian tự tìm nước mà không vội tiết lộ lời giải.'
+        elif affect == 'focused':
+            base = 'Giọng thật gọn và yên tĩnh để người chơi tập trung tính nước.'
+        elif affect == 'anxious':
+            base = 'Giọng nhẹ nhàng, trấn an, nhắc người chơi cứ thong thả không cần vội.'
+        elif affect == 'surprised':
+            base = 'Giọng sôi nổi, thích thú hưởng ứng pha bất ngờ trên bàn cờ.'
+        elif affect == 'excited':
+            base = 'Giọng vui vẻ hào hứng, có thể đùa nhẹ ăn mừng nhịp cờ kịch tính.'
         elif affect == 'bored':
             base = 'Giọng hoạt bát, pha chút đùa hóm hỉnh và khơi gợi thế cờ kịch tính để tăng hứng thú.'
         elif trend == 'vui' or affect == 'flow':
@@ -378,9 +388,15 @@ class Match:
                 if self.override == 'auto':
                     self.reconsider()
             else:
-                sent = speech_sentiment(text)
+                sent = speech_sentiment_details(text)
                 if sent is not None:
-                    self.mood.add_speech(sent[0], monotonic(), sent[1])
+                    self.mood.add_speech(
+                        sent['score'],
+                        monotonic(),
+                        sent['tag'],
+                        arousal=sent.get('arousal'),
+                        confidence=sent.get('confidence', 0.82),
+                    )
                     if self.override == 'auto':
                         self.reconsider()
             if self.offline:
