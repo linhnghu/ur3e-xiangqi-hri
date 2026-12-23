@@ -19,18 +19,18 @@ Bạn cầm **Đỏ** đi trước, **Mây** (robot UR3e) cầm **Đen**. Toàn 
 ```mermaid
 flowchart LR
     subgraph P["1. Cảm nhận đa kênh (cục bộ)"]
-        CAM["Webcam\nYuNet + MobileFaceNet 7 lớp\nBaseline + hướng nhìn"]
-        MIC["Micro 16 kHz\nPulseAudio AEC + PlaybackGuard\nProsodyTracker"]
-        CTX["Lời nói & Nhịp chơi\nspeech_sentiment()\nThời gian suy nghĩ + hành vi"]
+        CAM["Webcam\nYuNet + Ensemble 50/50\nHSEmotion / MobileFaceNet\n+ MediaPipe 52 blendshapes"]
+        MIC["Micro 16 kHz\nPulseAudio AEC + PlaybackGuard\nProsodyTracker v3 (Z-score, F0, Centroid)"]
+        CTX["Lời nói & Nhịp chơi\nViSoBERT INT8 ONNX + Lexicon phủ định\nEmotivector eval_swing + AFK / Pause"]
     end
 
     subgraph A["2. Hợp nhất & Thích ứng Flow"]
-        FUSE["MoodWindow\nTrọng số động 4 kênh"]
-        ADAPT["adapt() & Match\nElo mục tiêu ±180/lượt\nGiọng điệu & lời mời"]
+        FUSE["MoodWindow (2D VA)\nTrọng số động × độ tin cậy\n10 trạng thái HRI"]
+        ADAPT["adapt() & Match\nElo mục tiêu ±180/lượt\nGiọng điệu, Pause & lời mời"]
     end
 
     subgraph D["3. Hội thoại & Vai trò xã hội"]
-        NLP["speech.py + dialogue.py\nLệnh Việt, sửa lỗi luật,\nđố cờ, ký ức phiên"]
+        NLP["speech.py + dialogue.py\nLệnh Việt, phân biệt phe,\ntạm dừng, đố cờ, ký ức phiên"]
         LIVE["Gemini 4 Live\nvi-VN · Aoede · VAD 650 ms\nChọn nước Đen từ top-K"]
     end
 
@@ -60,6 +60,11 @@ flowchart LR
 - **Hội thoại song công với `Gemini 4 Live`**: nói tiếng Việt tự nhiên (`vi-VN`, giọng `Aoede`, VAD `650 ms`), hỗ trợ **nói chen (barge-in)**, nén ngữ cảnh (`context_window_compression`) và tự nối lại phiên (`session_resumption`). Bạn có thể gõ trực tiếp hoặc nhấn **Ctrl+Enter** để chỉ trò chuyện mà không gửi lệnh bàn cờ.
 - **Lọc vọng hai lớp**: `PulseAudio WebRTC AEC` kết hợp `PlaybackGuard` (`playback.py`) và bộ lọc lặp tiếng vọng `1,6 giây` giúp Mây không tự nhận lại câu vừa phát ra loa thành lệnh đi cờ.
 - **Ba vai trò xã hội & ký ức qua phiên**: đổi phong cách tương tác bất kỳ lúc nào (`friend`, `coach`, `rival`). Tên người chơi, khai cuộc gần nhất, số câu đố giải đúng và thống kê thắng/hòa/thua được lưu cục bộ trong `profile.json` để Mây chào lại đúng ngữ cảnh ở lần chơi sau.
+- **Phân biệt phe & xác nhận kết quả chính xác**: mọi sự kiện gửi vào Gemini Live (`move_event_fact()`, `prompt_for()`, `board()`) đều dùng ngôi thứ ba rõ ràng (`Người chơi (Đỏ)` vs. `Mây (Đen)`), lời bình nước Đỏ bị hủy tự động nếu bàn đã đổi lượt, và các câu kết thúc/đầu hàng đi qua `recall` kèm kiểm tra tiền tố `echo_chunk` (bỏ qua từ đệm đầu như `"Ừ,"`, `"Ok,"`) để Mây không bao giờ khen nhầm nước của chính mình hoặc chúc mừng nhầm khi bạn đầu hàng.
+- **Xử lý thông minh khi bạn bận / rời bàn (Idle, AFK & Pause)**:
+  - Ở **nước khai cuộc (nước 0)**, Mây mời nhẹ nhàng (*"Cứ thong thả nhé, khi nào rảnh tay bạn cứ đi nước đầu tiên — hoặc muốn mình gợi ý một nước khai cuộc thì bảo nhé?"*) thay vì nói *"thế cờ căng"*.
+  - Theo dõi trạng thái **`presence`** (`present` / `absent` / `unknown`): khi camera không thấy mặt hoặc bạn quay đi lâu, hệ thống **không gán nhầm là chán**, tự hoãn nhắc nhở, và khi bạn quay lại sau `≥ 25 s` sẽ chào đón nhẹ một câu và đặt lại đồng hồ.
+  - Hỗ trợ **tạm dừng / tiếp tục** tự nhiên bằng giọng nói hoặc trong menu, giãn lịch nhắc (`+20 s`/lần, trần `110 s`) khi bạn từ chối gợi ý (`"Chưa cần đâu"`, `"Đừng giục"`), reset bộ đếm khi bạn click bàn cờ / gõ phím, và loại bỏ thời gian AFK (`> 90 s`) khỏi `think_times`.
 - **Sửa lỗi tin cậy (Trust Repair)**: khi người chơi đọc nước không hợp lệ, `explain_illegal()` giải thích cụ thể nguyên nhân (Mã bị cản chân, Pháo thiếu ngòi, Tượng không qua sông, Tốt chưa qua sông, lộ mặt Tướng/đang bị chiếu…) thay vì chỉ báo lỗi chung chung.
 - **Học qua câu đố tương tác (`"Đố mình"`)**: Mây khoanh quân trên bàn cờ, đặt câu hỏi trực quan, cung cấp manh mối dần dần và chấm điểm câu trả lời ngay trên giao diện.
 
@@ -74,7 +79,9 @@ flowchart LR
 | `Đưa Pháo vào giữa giúp mình` | Hỏi làm rõ khi còn 2 Pháo hợp lệ; trả lời `Bên phải nhé` để chốt |
 | `Chuyển Pháo từ B3 sang B10` / `E4 E5` | Lệnh theo tọa độ `A–I × 1–10` |
 | `Bạn nghĩ sao về H3 sang E3?` | Chỉ thảo luận chiến thuật, không tự đi quân |
-| `Vậy đi nước đó đi` / `Vì sao?` | Hiểu ngữ cảnh nước vừa bàn/gợi ý (hiệu lực 45 s cùng thế cờ) |
+| `Vậy đi nước đó đi` / `Đánh nước đó` / `Vì sao?` | Thực thi ngay nước vừa bàn/gợi ý (hiệu lực 120 s cùng thế cờ) hoặc giải thích |
+| `Đợi mình chút` / `Mình bận chút` / `Tạm dừng` | Tạm dừng ván, ngắt lời nhắc và không tính thời gian bận vào nhịp nghĩ |
+| `Mình quay lại rồi` / `Tiếp tục` / `Đánh tiếp đi` | Tiếp tục ván cờ (mọi lệnh đi cờ/gợi ý/hoàn tác cũng tự thoát tạm dừng) |
 | `Vừa rồi mình đi gì?` / `Bạn vừa đi ô nào?` | Nhắc lại nước đi đã xác nhận trên bàn |
 | `Robot đang làm gì?` / `Tổng kết ván` | Báo cáo trạng thái tay máy và diễn biến ván đấu |
 | `Đố mình` / `Gợi ý` / `Đáp án` / `Thôi đố` | Chế độ câu đố cờ tướng trực quan trên bàn |
@@ -87,32 +94,52 @@ flowchart LR
 
 ---
 
-## Nhận diện cảm xúc đa kênh (4 kênh) & Thích ứng trạng thái Flow
+## Nhận diện cảm xúc đa kênh (2D Valence–Arousal) & Thích ứng trạng thái Flow
 
-Để giữ người chơi luôn thoải mái và hứng thú thay vì chỉ dựa vào một nhãn khuôn mặt rời rạc, `MoodWindow` (`adaptation.py`) hợp nhất **4 kênh cục bộ** và tự **chuẩn hóa lại trọng số động** khi bất kỳ kênh nào tạm thiếu (ví dụ không có webcam hoặc người chơi im lặng):
+Để giữ người chơi luôn thoải mái và hứng thú thay vì chỉ dựa vào một nhãn khuôn mặt rời rạc, `MoodWindow` (`adaptation.py`) hợp nhất **4 kênh cục bộ** trên không gian **2D Russell Circumplex (`Valence × Arousal`)** bằng trọng số động **nhân theo độ tin cậy từng kênh (`w_eff = w_i × c_i / Σ`)**, tự chuẩn hóa lại khi bất kỳ kênh nào tạm thiếu:
 
-| Kênh | Trọng số chuẩn | Tín hiệu & kỹ thuật xử lý |
+| Kênh | Trọng số gốc (V / A) | Tín hiệu & kỹ thuật xử lý |
 |---|---|---|
-| **1. Khuôn mặt & hướng nhìn** (`face.py`) | `40%` | YuNet + MobileFaceNet **7 lớp**, khai thác cả `angry → cang_thang` và `surprise → ngac_nhien` cùng `vui`/`binh_thuong`/`buon`. Tích hợp `BaselineCalibrator` (18 khung nghỉ đầu tiên để bù độ lệch tự nhiên từng người), bộ lọc nhíu mày/cúi nhìn tập trung và `head_pose_engaged()` phát hiện `mat_tap_trung`. |
-| **2. Nội dung lời nói** (`adaptation.py`, `speech.py`) | `35%` | `speech_sentiment()` chấm điểm biểu cảm tiếng Việt (cười/hào hứng vs. bí/mất quân/mệt/chán; bỏ qua lệnh đi cờ trung tính và câu hỏi về Mây). Lời tự báo (`mood_report()`) luôn có **ưu tiên cao nhất** trong 90 giây hoặc đến hết lượt. |
-| **3. Giọng điệu cục bộ** (`playback.py`) | `15%` | `ProsodyTracker` chạy hoàn toàn bằng `numpy` trên frame PCM 16 kHz 40 ms (năng lượng RMS, tỉ lệ nói liên tục, ZCR), tự chuẩn hóa theo chính người nói sau 2 câu đầu → gắn nhãn `hao_hung` / `binh_thuong` / `tram`. Đã chặn frame vọng loa. |
-| **4. Thời gian suy nghĩ & hành vi** (`adaptation.py`, `match.py`) | `10%` | So sánh thời gian nghĩ thực tế với tốc độ nền cá nhân (`think_times`), kết hợp độ khó thế cờ (`challenge_elo`), độ chuẩn nước đi (`loss_cp`), trạng thái chiếu/lực lượng và chuỗi hành vi (`undo`, `hint`, `quiz_solved`):<br>• **Chậm + thế khó / nước chuẩn** → **Flow** (tích cực, không trừ điểm)<br>• **Chậm + bí / bị chiếu / sai sót / hỏi gợi ý** → **Căng thẳng**<br>• **Nhanh + đi ẩu (`fast_blunder`) / quay đi** → **Chán / Êm** |
+| **1. Khuôn mặt & blendshapes** (`face.py`) | `40%` (`0.45 / 0.25`) | **Ensemble 50/50** giữa `HSEmotion (enet_b0_8_va_mtl.onnx)` (8 biểu cảm + `Valence/Arousal` trực tiếp) và `MobileFaceNet` (7 lớp), kết hợp **YuNet** + **`MediaPipe FaceLandmarker` (52 ARKit blendshapes)**: phát hiện **8 nhãn** (`vui`, `ngac_nhien`, `tap_trung`, `binh_thuong`, `lo_lang`, `cang_thang`, `buon`, `met_moi`), tách hẳn nhíu mày tập trung cờ (`tap_trung`) khỏi buồn/căng, phát hiện mệt mỏi thật từ camera (PERCLOS/ngáp → `met_moi`), `BaselineCalibrator` 18 khung nghỉ và `head_pose_engaged()`. Phát thêm chi tiết JSON trên `/xiangqi/expression_detail`. |
+| **2. Nội dung lời nói** (`text_emotion.py`, `adaptation.py`) | `35%` (`0.40 / 0.20`) | Bộ lọc từ khóa **nhận biết phủ định** tiếng Việt (*"không hay"*, *"đỡ căng"*, *"lo quá"*, *"rối quá"*) kết hợp mô hình **`ViSoBERT` INT8 ONNX (`98.4 MB`)** huấn luyện trên **UIT-VSMEC** chạy cục bộ (~`13 ms`/câu) và bộ lọc bỏ qua lệnh cờ thuần (`0/30` báo nhầm). Lời tự báo (`mood_report()`) luôn ưu tiên cao nhất trong 90 s. |
+| **3. Giọng điệu cục bộ** (`playback.py`) | `15%` (`0.05 / 0.35`) | `ProsodyTracker` v3 (100% `numpy` thuần, không phụ thuộc `scipy`) trên frame PCM 16 kHz 40 ms: **chuẩn hóa Z-score cá nhân** theo `log RMS`, **spectral centroid**, **F0 autocorrelation**, nhịp nói liên tục (`active_ratio`), độ biểu cảm và ZCR → xuất `score`, `arousal`, `confidence`, `f0_hz`, `spectral_centroid_hz`. |
+| **4. Thời gian suy nghĩ & hành vi** (`adaptation.py`, `match.py`) | `10%` (`0.10 / 0.20`) | Tốc độ nghĩ tương đối (`think_times`, loại bỏ AFK `> 90 s`/tạm dừng), độ khó thế cờ (`challenge_elo`), **Leite Emotivector (`eval_swing`)**, chu trình có trễ **D’Mello (`confused → frustrated`)**, `in_check`, chênh lực lượng và chuỗi hành vi (`undo`, `hint`, `blunder`, `fast_blunder`, `slow_flow`, `quiz_solved`). |
 
-### Năm trạng thái cảm xúc & phản hồi HRI đồng bộ
+### Mười trạng thái cảm xúc HRI & phản hồi đồng bộ
 
 | Trạng thái (`affect_state`) | Độ khó Mây (`opponent_elo`) | Giọng điệu (`Match.tone()`) | Nhịp chủ động (`nudge_delay()` / lời mời) |
 |---|---|---|---|
+| `excited` (Phấn khích) | Tăng nhẹ tối thiểu `+80` khi `delta ≥ 0` | Vui vẻ hào hứng, ăn mừng nhịp kịch tính | Giữ nhịp tự nhiên |
 | `flow` (Hào hứng / Flow) | Tăng mượt theo điểm cảm xúc (giới hạn `±180`/lượt) | Vui vẻ, thân thiện, có thể đùa nhẹ duyên dáng | Giữ nhịp tự nhiên theo `think_times` |
+| `surprised` (Bất ngờ) | Giữ nguyên (`delta = 0`) | Sôi nổi, thích thú hưởng ứng pha bất ngờ | Giữ nhịp tự nhiên |
+| `focused` (Tập trung sâu) | Giữ nguyên (`delta = 0`) | Thật gọn và yên tĩnh để người chơi tính nước | Giãn lịch nhắc (`×1,25`, tối đa `90 s`) |
+| `confused` (Bối rối tích cực) | Giữ nguyên (`delta = 0`, tránh vội hạ Elo) | Điềm tĩnh, gợi mở, không vội lộ lời giải | Giãn lịch nhắc (`×1,25`, tối đa `90 s`) |
+| `anxious` (Lo lắng) | Nới nhẹ `-80` nếu `delta = 0` | Nhẹ nhàng, trấn an, nhắc cứ thong thả | Rút ngắn nhẹ (`×0,85`, tối thiểu `28 s`) |
 | `frustrated` (Căng thẳng) | Giảm mượt để giảm áp lực (giới hạn `±180`/lượt) | Ấm áp, kiên nhẫn, động viên, tránh chọc ghẹo | Nhẹ nhàng mời **gợi ý** (`hint`) mở đường |
-| `bored` (Chán / Êm) | Khi điểm trung tính, đẩy nhẹ `+100` Elo để tăng kịch tính | Hoạt bát, pha chút hóm hỉnh, khơi gợi thế cờ | Chủ động rủ chơi **câu đố cờ** (`quiz`) |
+| `bored` (Chán / Êm) | Khi điểm trung tính, đẩy nhẹ `+100` Elo | Hoạt bát, hóm hỉnh, khơi gợi kịch tính | Chủ động rủ chơi **câu đố cờ** (`quiz`) |
 | `tired` (Mệt mỏi) | Nới tối thiểu `-120` Elo khi điểm `< 45` | Êm dịu, ngắn gọn, không giục | Giãn thời gian chờ nhắc (`×1,35`, tối đa `95 s`) |
-| `balanced` (Cân bằng) | Bám sát ước lượng Elo nội bộ của người chơi | Tự nhiên, gần gũi theo vai trò đã chọn | Hỏi gợi ý tối đa 1 lần mỗi lượt khi im lặng lâu |
+| `balanced` (Cân bằng) | Bám sát ước lượng Elo nội bộ của người chơi | Tự nhiên, gần gũi theo vai trò đã chọn | Hỏi gợi ý tối đa 1 lần mỗi lượt (tùy ngữ cảnh) |
+
+### Kết quả đo kiểm thực nghiệm trên dữ liệu công khai
+
+| Bộ dữ liệu | Bản cũ | **Hệ thống hiện tại (CPU cục bộ)** |
+|---|---|---|
+| **FER2013** — 5 lớp (`n=200`) | `46.6%` / F1 `0.370` (3 lớp cũ) → `60.9%` / `r=0.650` | **Ensemble 50/50: `66.7%` / Macro-F1 `0.652` / Valence `r = 0.742`** *(6 lớp `+lo_lang`: `59.9%` / F1 `0.532`)* |
+| **UIT-VSMEC** (`n=243` + 30 lệnh cờ) | Độ phủ `3.5%` / Acc `87.5%` / FPR `0.0%` | **`ViSoBERT` INT8 ONNX + Lexicon phủ định: Độ phủ `88.9%` / Acc `87.7%` / FPR `0.0%` (`0/30`), `12.95 ms`** |
+| **RAVDESS** (`7` diễn viên) | `67.3%` (RMS+ZCR) | **`ProsodyTracker` v3: `78.8%` acc@50 / gap `+35.65` / aro `+0.923`, `0.065 ms/40 ms`** |
 
 ### Quyền riêng tư & Minh bạch (`--debug`)
 
 - Giao diện bàn cờ và lời thoại **luôn ẩn `Elo`, `loss_cp` và điểm cảm xúc** để tránh gây áp lực tâm lý cho người chơi.
-- **Webcam và `ProsodyTracker` xử lý 100% tại máy** — không gửi hình ảnh webcam hay đặc trưng giọng cục bộ lên đám mây. Khi bật Gemini Live, chỉ luồng âm thanh mic/văn bản và ngữ cảnh ván đấu được gửi tới Google; tắt bằng `--no-sensors` hoặc `--offline`.
-- Bật `--debug` để mở cửa sổ giám sát riêng hiển thị ước lượng **Elo nội bộ (600–2600)**, **biểu đồ 4 kênh cảm xúc kèm trọng số động**, huy hiệu trạng thái Flow và lịch sử 5 lượt gần nhất (kèm log `[Debug]` JSON trên terminal).
+- **Webcam, `ViSoBERT` ONNX và `ProsodyTracker` xử lý 100% tại máy** — không gửi hình ảnh webcam hay đặc trưng giọng cục bộ lên đám mây. Khi bật Gemini Live, chỉ luồng âm thanh mic/văn bản và ngữ cảnh ván đấu được gửi tới Google; tắt bằng `--no-sensors` hoặc `--offline`.
+- Bật `--debug` để mở **bảng chẩn đoán HRI 7 khu vực có thanh cuộn dọc** (`DebugView`, kèm nút **`Lưu JSON`** xuất snapshot vào `.xiangqi/debug_snapshot_*.json`):
+  1. Header: chế độ, vai trò, Elo người chơi & Mây, `status`, `Live`, `Provider`.
+  2. Khuôn mặt: đủ **8 nhãn** + `Away`, **`presence`**, **`backend`** (`ensemble`/`hsemotion`/`mobilefacenet`), `conf%`, **`Fatigue %`**, **`Focus %`**.
+  3. Hợp nhất đa kênh: 4 thanh kênh kèm `score · trọng số% (conf%)`, **biểu đồ 2D Russell Circumplex (`Căng / Flow / Chán / Êm`)**, `Valence`, `Arousal` và **`chuỗi trạng thái`**.
+  4. Chi tiết lời nói (`ViSoBERT` ONNX / Lexicon, độ trễ `ms`) & giọng điệu (`Prosody` v3: `F0 Hz`, `Centroid Hz`, `Energy ×`, `Active %`).
+  5. Ngữ cảnh cờ, `Eval cp` / `Δ Eval Swing`, tốc độ nghĩ TB, **bộ đếm nhắc nhở / trạng thái tạm dừng / AFK**, hành vi `180 s` và `tone()` gửi Live.
+  6. Phân tích nước Đỏ & bảng 5 lượt gần nhất.
+  7. **Nhật ký sự kiện HRI** (`HEAR`, `TEXT`, `PROSODY`, `MOVE`, `PAUSE`, `AFK`, `IDLE`).
 
 ![Cửa sổ Debug sau năm lượt với nhãn biểu cảm giả lập](src/hri_xiangqi/docs/debug-elo.png)
 
@@ -173,7 +200,8 @@ Phần điều khiển robot được tách biệt qua lớp trừu tượng `Ar
 │   │   ├── hri_xiangqi/
 │   │   │   ├── app.py, view.py, debug.py
 │   │   │   ├── match.py, dialogue.py, speech.py, coach.py
-│   │   │   ├── adaptation.py     # MoodWindow 4 kênh, speech_sentiment(), adapt(), profile
+│   │   │   ├── adaptation.py     # MoodWindow 2D VA (10 trạng thái), Emotivector, adapt(), profile
+│   │   │   ├── text_emotion.py   # Phân loại cảm xúc tiếng Việt cục bộ ViSoBERT INT8 ONNX
 │   │   │   └── game.py           # Fairy-Stockfish & pyffish
 │   │   ├── docs/                 # Ảnh minh họa
 │   │   ├── setup.bash            # Cài pyffish, Fairy-Stockfish & build plugin suction C++
@@ -215,7 +243,8 @@ bash choi_co_tuong.bash
 | `/xiangqi/suction` | Lệnh đóng/mở van hút cho plugin C++ `suction.cpp` |
 | `/joint_states` | Góc và vận tốc 6 khớp UR3e làm điểm xuất phát cho quỹ đạo tiếp theo |
 | `/xiangqi/camera` | Ảnh RGB camera trên cao quan sát toàn bàn cờ |
-| `/xiangqi/expression` | Nhãn biểu cảm khuôn mặt xử lý cục bộ (`vui`, `ngac_nhien`, `binh_thuong`, `cang_thang`, `buon`, `mat_tap_trung`, `khong_ro`) |
+| `/xiangqi/expression` | Nhãn biểu cảm khuôn mặt xử lý cục bộ (`vui`, `ngac_nhien`, `tap_trung`, `binh_thuong`, `lo_lang`, `cang_thang`, `buon`, `met_moi`, `mat_tap_trung`, `khong_ro`) |
+| `/xiangqi/expression_detail` | Telemetry JSON cục bộ: `label`, `confidence`, `valence`, `arousal`, `fatigue`, `focus`, `backend` |
 
 ```bash
 source /opt/ros/humble/setup.bash
@@ -247,7 +276,8 @@ Gợi ý kiểm tra thêm:
 ## Thành phần mã nguồn mở sử dụng
 
 - [Fairy-Stockfish](https://github.com/fairy-stockfish/Fairy-Stockfish) & [pyffish](https://pypi.org/project/pyffish/0.0.91/) — luật cờ tướng và đánh giá thế cờ.
-- OpenCV Zoo (`YuNet` + `MobileFaceNet`) — phát hiện khuôn mặt và phân loại 7 biểu cảm cục bộ.
+- OpenCV Zoo (`YuNet` + `MobileFaceNet`), [HSEmotion](https://github.com/HSE-asavchenko/face-emotion-recognition) (`enet_b0_8_va_mtl.onnx`) & MediaPipe `FaceLandmarker` (52 blendshapes) — phân tích biểu cảm, `Valence/Arousal`, mệt mỏi và tập trung cục bộ.
+- [ONNX Runtime](https://onnxruntime.ai/) & `visolex/emotion-visobert` (lượng tử hóa INT8, tập **UIT-VSMEC**) — phân loại cảm xúc tiếng Việt cục bộ.
 - Google `google-genai` (`gemini-4-live`) — hội thoại giọng nói tiếng Việt thời gian thực.
 - Universal Robots UR3e description & `ros2_control` — động học và mô phỏng tay máy trong Gazebo Fortress.
 
