@@ -19,6 +19,7 @@ REASONS = {
 }
 AFFECT_STATES = {
     'flow': ('Hào hứng / Flow', SEA),
+    'confused': ('Bối rối tích cực', '#c28b2c'),
     'frustrated': ('Căng thẳng', '#b56641'),
     'bored': ('Chán / Êm', AMBER),
     'tired': ('Mệt mỏi', '#6d7a8c'),
@@ -52,7 +53,7 @@ MODES = {'auto': 'Tự động', 'easy': 'Nhẹ nhàng', 'normal': 'Cân bằng'
 class DebugView:
     """Separate the current rolling observation from each committed reply."""
 
-    WIDTH, HEIGHT = 490, 765
+    WIDTH, HEIGHT = 490, 845
 
     def __init__(self, parent, match):
         self.match = match
@@ -158,16 +159,41 @@ class DebugView:
             active = bool(info.get('active'))
             ch_score = info.get('score')
             ch_weight = float(info.get('weight', 0.0))
+            ch_conf = float(info.get('confidence', 0.0))
             t(22, cy, ch_name, 9, INK if active else MUTED, bold=active)
-            bar_x0, bar_x1 = 115, 365
+            bar_x0, bar_x1 = 108, 250
             c.create_rectangle(bar_x0, cy - 4, bar_x1, cy + 4, fill=LIGHT, outline='')
             if active and ch_score is not None:
                 fill_x = bar_x0 + (bar_x1 - bar_x0) * max(0.0, min(100.0, float(ch_score))) / 100.0
                 c.create_rectangle(bar_x0, cy - 4, fill_x, cy + 4, fill=ch_color, outline='')
-                t(edge, cy, f'{int(ch_score)} · {round(ch_weight * 100)}%', 9, ch_color, bold=True, right=True)
+                t(
+                    332,
+                    cy,
+                    f'{int(ch_score)} · {round(ch_weight * 100)}% ({round(ch_conf * 100)}%)',
+                    8,
+                    ch_color,
+                    bold=True,
+                    right=True,
+                )
             else:
-                t(edge, cy, '— · 0%', 9, MUTED, right=True)
-        off = 130
+                t(332, cy, '— · 0%', 8, MUTED, right=True)
+        # Mini 2D Russell Circumplex (Valence-Arousal) plot
+        vx0, vy0, vx1, vy1 = 348, 304, edge, 404
+        vmx, vmy = (vx0 + vx1) / 2, (vy0 + vy1) / 2
+        c.create_rectangle(vx0, vy0, vx1, vy1, fill=LIGHT, outline=LINE)
+        c.create_line(vx0, vmy, vx1, vmy, fill=LINE)
+        c.create_line(vmx, vy0, vmx, vy1, fill=LINE)
+        c.create_text(vx0 + 4, vy0 + 8, text='Căng', anchor='w', fill=MUTED, font=(FONT, 7))
+        c.create_text(vx1 - 4, vy0 + 8, text='Flow', anchor='e', fill=MUTED, font=(FONT, 7))
+        c.create_text(vx0 + 4, vy1 - 8, text='Chán', anchor='w', fill=MUTED, font=(FONT, 7))
+        c.create_text(vx1 - 4, vy1 - 8, text='Êm', anchor='e', fill=MUTED, font=(FONT, 7))
+        val = max(-1.0, min(1.0, float(live.get('valence', 0.0))))
+        aro = max(-1.0, min(1.0, float(live.get('arousal', 0.0))))
+        px = vmx + val * (vx1 - vx0 - 14) / 2
+        py = vmy - aro * (vy1 - vy0 - 14) / 2
+        c.create_oval(px - 5, py - 5, px + 5, py + 5, fill=affect_color, outline=PAPER, width=1.5)
+        t(22, 402, f'Valence {val:+.2f}   ·   Arousal {aro:+.2f}', 8, MUTED)
+        off = 158
         c.create_line(22, 270 + off, edge, 270 + off, fill=LINE)
         t(22, 296 + off, 'Phân tích nước Đỏ', 12, bold=True)
         t(edge, 296 + off, 'Đang chấm…' if m.review else m.status, 9, JADE, bold=True, right=True)

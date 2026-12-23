@@ -13,10 +13,35 @@ WINDOW = 15
 LABELS = ('vui', 'binh_thuong', 'buon')
 VISUAL_LABELS = ('vui', 'ngac_nhien', 'binh_thuong', 'cang_thang', 'buon')
 CHANNEL_WEIGHTS = {'visual': 0.40, 'speech': 0.35, 'prosody': 0.15, 'pacing': 0.10}
+VALENCE_WEIGHTS = {'visual': 0.45, 'speech': 0.40, 'prosody': 0.05, 'pacing': 0.10}
+AROUSAL_WEIGHTS = {'visual': 0.25, 'speech': 0.20, 'prosody': 0.35, 'pacing': 0.20}
 SPEECH_TTL = 90
 PROSODY_TTL = 90
 BEHAVIOR_TTL = 180
 SMOOTHED_SOURCES = frozenset(('camera', 'multimodal', 'speech', 'prosody', 'pacing'))
+
+_REPORT_VA = {
+    'vui': (0.90, 0.45),
+    'binh_thuong': (0.00, 0.00),
+    'buon': (-0.90, -0.45),
+    'cang_thang': (-0.65, 0.70),
+    'met': (-0.45, -0.80),
+    'chan': (-0.30, -0.75),
+}
+_TAG_AROUSAL = {
+    'hao_hung': 0.75,
+    'tich_cuc': 0.35,
+    'cang_thang': 0.70,
+    'met': -0.80,
+    'chan': -0.70,
+    'tram': -0.60,
+    'flow': 0.40,
+    'confused': 0.30,
+    'frustrated': 0.65,
+    'bored': -0.60,
+    'balanced': 0.00,
+    'binh_thuong': 0.00,
+}
 
 _REPORT_MAP = {
     'vui': (100, 'vui', 'flow'),
@@ -37,6 +62,10 @@ _SENTIMENT_CUES = (
             'hehe',
             'hay qua',
             'tuyet voi',
+            'tuyet qua',
+            'gioi qua',
+            'vui the',
+            'thich the',
             'da qua',
             'dinh qua',
             'vui qua',
@@ -63,6 +92,7 @@ _SENTIMENT_CUES = (
             'kich tinh',
             'vui nhi',
             'cam on may',
+            'de thuong qua',
         ),
     ),
     (
@@ -70,13 +100,19 @@ _SENTIMENT_CUES = (
         'cang_thang',
         (
             'kho qua',
+            'kho the',
             'bi qua',
             'toang roi',
             'chet roi',
             'mat quan roi',
+            'bi mat roi',
+            'mat roi',
             'sai roi',
             'te qua',
             'thua mat',
+            'thua roi',
+            'buon qua',
+            'cang thang qua',
             'bo tay',
             'nan qua',
             'uc che',
@@ -94,7 +130,7 @@ _SENTIMENT_CUES = (
     (
         32,
         'chan',
-        ('chan qua', 'de qua', 'nhat qua', 'buon te', 'khong vui'),
+        ('chan qua', 'chan the', 'de qua', 'nhat qua', 'buon te', 'khong vui'),
     ),
     (
         35,
@@ -129,36 +165,69 @@ def speech_sentiment(text):
 
 
 def _recency_average(entries, now, ttl):
-    recent = [(t, score, tag) for t, score, tag in entries if 0 <= now - t <= ttl]
+    recent = [entry for entry in entries if 0 <= now - entry[0] <= ttl]
     if not recent:
-        return None, ''
+        return None, '', None, 0.0
     total_w = 0.0
     total_s = 0.0
-    for t, score, _ in recent:
+    total_c = 0.0
+    arousals = []
+    for entry in recent:
+        t, score, _tag = entry[0], entry[1], entry[2]
+        arousal = entry[3] if len(entry) > 3 else None
+        conf = entry[4] if len(entry) > 4 else 0.78
         age = max(0.0, now - t)
-        w = max(0.3, 1.0 - 0.65 * (age / max(1.0, float(ttl))))
+        decay = max(0.3, 1.0 - 0.65 * (age / max(1.0, float(ttl))))
+        w = decay * max(0.25, min(1.0, float(conf)))
         total_w += w
         total_s += w * score
-    return round(clamp(total_s / total_w, 0, 100)), recent[-1][2]
+        total_c += decay * max(0.25, min(1.0, float(conf)))
+        if arousal is not None:
+            arousals.append((w, float(arousal)))
+    mean_conf = max(0.25, min(1.0, total_c / len(recent)))
+    mean_arousal = (
+        round(clamp(sum(w * a for w, a in arousals) / sum(w for w, _ in arousals), -1.0, 1.0), 3)
+        if arousals
+        else None
+    )
+    return round(clamp(total_s / total_w, 0, 100)), recent[-1][2], mean_arousal, round(mean_conf, 3)
+
+
+def _weighted_dim(values, base_weights, confs):
+    active = {k: v for k, v in values.items() if v is not None}
+    if not active:
+        return 0.0
+    num = sum(base_weights[k] * confs[k] * active[k] for k in active)
+    den = sum(base_weights[k] * confs[k] for k in active)
+    return round(clamp(num / den, -1.0, 1.0), 3) if den > 0 else 0.0
 
 
 class MoodWindow(ExpressionWindow):
-    """Multimodal rolling affect window fusing visual, speech, prosody and pacing cues."""
+    """Confidence-weighted 4-channel affect window outputting 2D Valence-Arousal + D'Mello states."""
 
     def __init__(self):
         super().__init__()
         self.speech_samples = deque(maxlen=20)
         self.prosody_samples = deque(maxlen=20)
         self.behavior_events = deque(maxlen=20)
+        self.state_history = deque(maxlen=6)
 
-    def add_speech(self, score, now, tag=''):
-        self.speech_samples.append((float(now), clamp(float(score), 0, 100), str(tag)))
+    def add_speech(self, score, now, tag='', *, confidence=0.82):
+        self.speech_samples.append(
+            (float(now), clamp(float(score), 0, 100), str(tag), _TAG_AROUSAL.get(tag, 0.0), float(confidence))
+        )
 
-    def add_prosody(self, score, now, tag=''):
-        self.prosody_samples.append((float(now), clamp(float(score), 0, 100), str(tag)))
+    def add_prosody(self, score, now, tag='', *, arousal=None, confidence=0.75):
+        resolved_arousal = float(arousal) if arousal is not None else _TAG_AROUSAL.get(tag, 0.0)
+        self.prosody_samples.append(
+            (float(now), clamp(float(score), 0, 100), str(tag), clamp(resolved_arousal, -1.0, 1.0), float(confidence))
+        )
 
     def add_behavior(self, kind, now):
         self.behavior_events.append((float(now), str(kind)))
+
+    def record_state(self, state, now):
+        self.state_history.append((float(now), str(state)))
 
     def observe(
         self,
@@ -170,6 +239,7 @@ class MoodWindow(ExpressionWindow):
         last_grade=None,
         material_diff=0.0,
         in_check=False,
+        eval_swing=0.0,
     ):
         recent = [(t, label) for t, label in self.samples if 0 <= now - t <= WINDOW]
         valid = [(t, label) for t, label in recent if label in VISUAL_LABELS]
@@ -179,6 +249,9 @@ class MoodWindow(ExpressionWindow):
         span = valid[-1][0] - valid[0][0] if valid else 0
         tail = [label for _, label in valid[-5:]]
         visual_score = None
+        visual_valence = None
+        visual_arousal = None
+        visual_conf = 0.0
         visual_hint = 'khong_ro'
         visual_reason = 'no_signal'
         slow = False
@@ -188,15 +261,30 @@ class MoodWindow(ExpressionWindow):
             elif n < 0.6 * len(recent):
                 visual_reason = 'unclear'
             else:
-                valence = (
+                v_sum = (
                     counts['vui']
                     + 0.5 * counts['ngac_nhien']
                     - 0.8 * counts['cang_thang']
                     - counts['buon']
                 )
-                visual_score = round(clamp(50 + 50 * valence / n, 0, 100))
+                a_sum = (
+                    0.45 * counts['vui']
+                    + 0.85 * counts['ngac_nhien']
+                    + 0.75 * counts['cang_thang']
+                    - 0.45 * counts['buon']
+                    - 0.10 * counts['binh_thuong']
+                )
+                visual_score = round(clamp(50 + 50 * v_sum / n, 0, 100))
+                visual_valence = round(clamp(v_sum / n, -1.0, 1.0), 3)
+                visual_arousal = round(clamp(a_sum / n, -1.0, 1.0), 3)
                 neg_tail = sum(lbl in ('buon', 'cang_thang') for lbl in tail)
                 pos_tail = sum(lbl in ('vui', 'ngac_nhien') for lbl in tail)
+                dominant_tail = max(pos_tail, neg_tail, tail.count('binh_thuong')) / max(1, len(tail))
+                coverage = n / max(1, len(recent))
+                visual_conf = round(
+                    max(0.25, min(1.0, coverage * min(1.0, span / 8.0) * (0.65 + 0.35 * dominant_tail))),
+                    3,
+                )
                 if baseline_think is None and last_grade is None:
                     slow = thinking >= 22 and 0 < visual_score <= 35 and neg_tail >= 3
                     if slow:
@@ -210,32 +298,51 @@ class MoodWindow(ExpressionWindow):
                     else:
                         visual_reason = 'mixed'
 
-        speech_score, speech_tag = _recency_average(self.speech_samples, now, SPEECH_TTL)
-        prosody_score, prosody_tag = _recency_average(self.prosody_samples, now, PROSODY_TTL)
+        speech_score, speech_tag, speech_arousal, speech_conf = _recency_average(
+            self.speech_samples, now, SPEECH_TTL
+        )
+        speech_valence = round(clamp((speech_score - 50.0) / 50.0, -1.0, 1.0), 3) if speech_score is not None else None
+        prosody_score, prosody_tag, prosody_arousal, prosody_conf = _recency_average(
+            self.prosody_samples, now, PROSODY_TTL
+        )
+        prosody_valence = (
+            round(clamp((prosody_score - 50.0) / 50.0 * 0.4, -1.0, 1.0), 3)
+            if prosody_score is not None
+            else None
+        )
 
         behaviors = [kind for t, kind in self.behavior_events if 0 <= now - t <= BEHAVIOR_TTL]
         b_counts = Counter(behaviors)
+        graded = bool(last_grade and not last_grade.get('excluded'))
+        loss_cp = last_grade.get('loss_cp') if graded else None
+        ch_elo = (last_grade.get('challenge_elo') or 0) if graded else 0
+        mate_swing = bool(last_grade.get('mate_swing')) if last_grade else False
+        ratio = thinking / max(4.0, float(baseline_think)) if baseline_think is not None and thinking > 0 else None
+
         pacing_score = None
+        pacing_valence = None
+        pacing_arousal = None
+        pacing_conf = 0.0
         pacing_tag = 'balanced'
-        if behaviors or (baseline_think is not None and thinking > 0) or away_labels >= 6:
+        if behaviors or (baseline_think is not None and thinking > 0) or away_labels >= 6 or abs(eval_swing) >= 200:
             p_score = 50.0
-            ratio = thinking / max(4.0, float(baseline_think)) if baseline_think is not None and thinking > 0 else None
-            graded = bool(last_grade and not last_grade.get('excluded'))
-            loss_cp = last_grade.get('loss_cp') if graded else None
-            ch_elo = (last_grade.get('challenge_elo') or 0) if graded else 0
-            mate_swing = bool(last_grade.get('mate_swing')) if last_grade else False
+            p_val = 0.0
+            p_aro = 0.0
             if ratio is not None and ratio >= 1.4:
-                if (
-                    in_check
-                    or mate_swing
-                    or (loss_cp is not None and loss_cp >= 180)
-                    or b_counts['hint'] > 0
-                    or b_counts['undo'] > 0
-                ):
+                if mate_swing or (loss_cp is not None and loss_cp >= 180) or b_counts['hint'] > 0 or b_counts['undo'] > 0:
                     p_score -= 22.0
+                    p_val -= 0.45
+                    p_aro += 0.45
                     pacing_tag = 'frustrated'
+                elif in_check:
+                    # First impasse under check is mild arousal + slight negative valence (confused -> frustrated if persistent).
+                    p_score -= 8.0
+                    p_val -= 0.18
+                    p_aro += 0.35
                 elif (loss_cp is not None and loss_cp <= 30) or ch_elo >= 1400:
                     p_score += 20.0
+                    p_val += 0.40
+                    p_aro += 0.30
                     pacing_tag = 'flow'
             elif (
                 ratio is not None
@@ -249,27 +356,55 @@ class MoodWindow(ExpressionWindow):
                 )
             ):
                 p_score -= 18.0
+                p_val -= 0.35
+                p_aro -= 0.45
                 pacing_tag = 'bored'
+            # Leite et al. (2013) Emotivector: sudden game-state expectation shifts.
+            if eval_swing <= -250:
+                p_score -= 14.0
+                p_val -= 0.40
+                p_aro += 0.35
+            elif eval_swing >= 200:
+                p_score += 12.0
+                p_val += 0.35
+                p_aro += 0.30
             p_score -= min(20.0, 7.0 * b_counts['undo'])
             p_score -= min(15.0, 5.0 * b_counts['hint'])
             p_score -= min(20.0, 10.0 * b_counts['blunder'])
             if b_counts['fast_blunder']:
                 p_score -= min(25.0, 15.0 * b_counts['fast_blunder'])
+                p_aro -= 0.45
                 pacing_tag = 'bored'
             p_score += min(20.0, 12.0 * b_counts['quiz_solved'])
             p_score += min(20.0, 12.0 * b_counts['brilliant'])
             if b_counts['slow_flow']:
                 p_score += min(25.0, 18.0 * b_counts['slow_flow'])
+                p_val += 0.40
+                p_aro += 0.35
                 pacing_tag = 'flow'
             if away_labels >= 6:
                 p_score -= 15.0
+                p_aro -= 0.40
                 if pacing_tag == 'balanced':
                     pacing_tag = 'bored'
             if material_diff <= -6.0:
                 p_score -= 8.0
+                p_val -= 0.20
             elif material_diff >= 5.0:
                 p_score += 6.0
+                p_val += 0.15
             pacing_score = round(clamp(p_score, 0, 100))
+            pacing_valence = round(clamp((pacing_score - 50.0) / 50.0 + 0.3 * p_val, -1.0, 1.0), 3)
+            pacing_arousal = round(clamp(p_aro, -1.0, 1.0), 3)
+            pacing_conf = round(
+                min(
+                    1.0,
+                    0.55
+                    + (0.25 if baseline_think is not None else 0.0)
+                    + (0.20 if behaviors or abs(eval_swing) >= 180 else 0.0),
+                ),
+                3,
+            )
 
         raw_channels = {
             'visual': visual_score,
@@ -277,60 +412,110 @@ class MoodWindow(ExpressionWindow):
             'prosody': prosody_score,
             'pacing': pacing_score,
         }
+        confs = {
+            'visual': visual_conf,
+            'speech': speech_conf,
+            'prosody': prosody_conf,
+            'pacing': pacing_conf,
+        }
         active = {k: v for k, v in raw_channels.items() if v is not None}
-        weight_sum = sum(CHANNEL_WEIGHTS[k] for k in active)
+        # Confidence-weighted late fusion: noisy low-confidence streams yield smoothly.
+        weighted_sum = sum(CHANNEL_WEIGHTS[k] * confs[k] for k in active)
         eff_weights = {
-            k: round(CHANNEL_WEIGHTS[k] / weight_sum, 3) if k in active and weight_sum > 0 else 0.0
+            k: round((CHANNEL_WEIGHTS[k] * confs[k]) / weighted_sum, 3) if k in active and weighted_sum > 0 else 0.0
             for k in CHANNEL_WEIGHTS
         }
         channels = {
             'visual': {
                 'score': visual_score,
                 'weight': eff_weights['visual'],
+                'confidence': visual_conf,
+                'valence': visual_valence,
+                'arousal': visual_arousal,
                 'active': visual_score is not None,
                 'detail': visual_hint if visual_score is not None else visual_reason,
             },
             'speech': {
                 'score': speech_score,
                 'weight': eff_weights['speech'],
+                'confidence': speech_conf,
+                'valence': speech_valence,
+                'arousal': speech_arousal,
                 'active': speech_score is not None,
                 'detail': speech_tag,
             },
             'prosody': {
                 'score': prosody_score,
                 'weight': eff_weights['prosody'],
+                'confidence': prosody_conf,
+                'valence': prosody_valence,
+                'arousal': prosody_arousal,
                 'active': prosody_score is not None,
                 'detail': prosody_tag,
             },
             'pacing': {
                 'score': pacing_score,
                 'weight': eff_weights['pacing'],
+                'confidence': pacing_conf,
+                'valence': pacing_valence,
+                'arousal': pacing_arousal,
                 'active': pacing_score is not None,
                 'detail': pacing_tag,
             },
         }
+
+        val_map = {'visual': visual_valence, 'speech': speech_valence, 'prosody': prosody_valence, 'pacing': pacing_valence}
+        aro_map = {'visual': visual_arousal, 'speech': speech_arousal, 'prosody': prosody_arousal, 'pacing': pacing_arousal}
+        fused_valence = _weighted_dim(val_map, VALENCE_WEIGHTS, confs)
+        fused_arousal = _weighted_dim(aro_map, AROUSAL_WEIGHTS, confs)
 
         affect_state = 'balanced'
         if report and now < report[1]:
             source = 'player'
             reason = 'reported'
             score, hint, affect_state = _REPORT_MAP.get(report[0], (50, 'binh_thuong', 'balanced'))
+            fused_valence, fused_arousal = _REPORT_VA.get(report[0], (0.0, 0.0))
         elif not active:
             score, source, hint, reason = None, 'default', 'khong_ro', visual_reason
+            fused_valence, fused_arousal = 0.0, 0.0
         elif list(active.keys()) == ['visual']:
             score, source, hint, reason = visual_score, 'camera', visual_hint, visual_reason
         else:
-            score = round(sum(CHANNEL_WEIGHTS[k] * active[k] for k in active) / weight_sum)
+            score = round(sum(CHANNEL_WEIGHTS[k] * confs[k] * active[k] for k in active) / weighted_sum)
             source = 'multimodal' if len(active) >= 2 else next(iter(active))
             hint = 'vui' if score > 60 else 'buon' if score < 40 else 'binh_thuong'
             reason = 'fused' if len(active) >= 2 else ('stable' if hint != 'binh_thuong' else 'balanced')
 
         if source != 'player':
-            if speech_tag == 'met' or (prosody_tag == 'tram' and pacing_tag != 'flow' and score is not None and score <= 45):
+            recent_states = [s for _, s in list(self.state_history)[-2:]]
+            stuck_repeat = 'confused' in recent_states or 'frustrated' in recent_states
+            high_think = (ratio is not None and ratio >= 1.35) or thinking >= 18
+            challenging = ch_elo >= 1350 or in_check
+            if speech_tag == 'met' or (
+                prosody_tag == 'tram' and pacing_tag != 'flow' and score is not None and score <= 45
+            ):
                 affect_state = 'tired'
             elif speech_tag == 'chan' or pacing_tag == 'bored' or (away_labels >= 6 and (score is None or score < 55)):
                 affect_state = 'bored'
-            elif (score is not None and score < 40) or counts['cang_thang'] >= 4 or pacing_tag == 'frustrated':
+            elif (
+                high_think
+                and challenging
+                and -0.35 <= fused_valence <= 0.20
+                and fused_arousal >= 0.0
+                and score is not None
+                and score >= 38
+                and (b_counts['blunder'] + b_counts['undo'] + b_counts['hint'] <= 1)
+                and not stuck_repeat
+                and speech_tag != 'cang_thang'
+            ):
+                # D'Mello & Graesser (2012): productive confusion precedes frustration.
+                affect_state = 'confused'
+            elif (
+                (score is not None and score < 40)
+                or counts['cang_thang'] >= 4
+                or pacing_tag == 'frustrated'
+                or (high_think and challenging and stuck_repeat and fused_valence < 0.0)
+            ):
                 affect_state = 'frustrated'
             elif (score is not None and score >= 60) or (pacing_tag == 'flow' and (score is None or score >= 45)):
                 affect_state = 'flow'
@@ -353,6 +538,8 @@ class MoodWindow(ExpressionWindow):
             'emotion_source': source,
             'emotion_reason': reason,
             'expression_hint': hint,
+            'valence': fused_valence,
+            'arousal': fused_arousal,
             'affect_state': affect_state,
             'channels': channels,
         }
@@ -431,7 +618,9 @@ def adapt(observation, rating, override, previous=None):
     elif hint == 'buon':
         delta = -9 * (40 - score)
     if override == 'auto' and source != 'default':
-        if affect == 'bored' and delta == 0:
+        if affect == 'confused':
+            delta = 0
+        elif affect == 'bored' and delta == 0:
             delta = 100
         elif affect == 'tired' and score is not None and score < 45 and delta > -120:
             delta = -120

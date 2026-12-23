@@ -912,3 +912,214 @@ def test_hint_then_play_suggested_move_executes_for_all_paths():
         assert not m.game.history
     finally:
         m.close()
+
+
+def test_va_confidence_fusion_dmello_confusion_emotivector_and_f0():
+    from hri_face_voice.face import ExpressionClassifier
+    from hri_live_voice.playback import ProsodyTracker, _estimate_f0
+    from hri_xiangqi.adaptation import MoodWindow, adapt
+    from hri_xiangqi.debug import AFFECT_STATES
+
+    # 1. Visual probability details yield confidence + Russell Valence-Arousal.
+    clf = ExpressionClassifier.__new__(ExpressionClassifier)
+    clf.min_confidence = 0.45
+    happy = np.array([0.02, 0.01, 0.01, 0.80, 0.12, 0.02, 0.02], dtype=np.float64)
+    det = clf.classify_probabilities_details(happy)
+    assert det['label'] == 'vui' and det['confidence'] == pytest.approx(0.80, abs=0.01)
+    assert det['valence'] > 0.5 and det['arousal'] > 0.2
+
+    # 2. Pitch F0 estimator tracks pure tone accurately and rejects silence.
+    t = np.arange(640, dtype=np.float32) / 16000.0
+    tone_200 = 2000.0 * np.sin(2.0 * np.pi * 200.0 * t)
+    f0 = _estimate_f0(tone_200, 16000)
+    assert f0 is not None and 190.0 <= f0 <= 210.0
+    assert _estimate_f0(np.zeros(640, dtype=np.float32), 16000) is None
+
+    tracker = ProsodyTracker()
+    for _ in range(3):
+        out = None
+        for _ in range(12):
+            out = tracker.feed(tone_200.astype('<i2').tobytes()) or out
+        for _ in range(ProsodyTracker.END_SILENCE_FRAMES):
+            out = tracker.feed(bytes(1280)) or out
+    assert out is not None and out['f0_hz'] is not None and 'arousal' in out and 'confidence' in out
+
+    # 3. Confidence-weighted fusion: noisy low-coverage visual loses weight to high-confidence speech.
+    w_noisy = MoodWindow()
+    for i in range(10):
+        w_noisy.add('buon', 50 - (9 - i) * 0.5)
+    for i in range(5):
+        w_noisy.add('khong_ro', 45 + i * 0.5)
+    w_noisy.add_speech(88, 49, 'hao_hung', confidence=0.95)
+    obs_noisy = w_noisy.observe(50, 0)
+    assert obs_noisy['channels']['speech']['weight'] > obs_noisy['channels']['visual']['weight']
+    assert obs_noisy['valence'] > 0.0
+
+    # 4. D'Mello & Graesser (2012): first tough slow turn -> 'confused' (hold Elo, extend nudge);
+    #    second consecutive stuck turn -> escalates to 'frustrated'.
+    w_dm = MoodWindow()
+    obs_conf = w_dm.observe(
+        50,
+        24,
+        baseline_think=12.0,
+        last_grade={'excluded': '', 'loss_cp': 60, 'challenge_elo': 1500, 'mate_swing': False},
+        in_check=True,
+    )
+    assert obs_conf['affect_state'] == 'confused'
+    assert adapt(obs_conf, None, 'auto')['emotion_delta'] == 0
+
+    w_dm.record_state('confused', 50)
+    obs_frust = w_dm.observe(
+        70,
+        25,
+        baseline_think=12.0,
+        last_grade={'excluded': '', 'loss_cp': 210, 'challenge_elo': 1500, 'mate_swing': False},
+        in_check=True,
+    )
+    assert obs_frust['affect_state'] == 'frustrated'
+
+    # 5. Leite Emotivector: sudden negative eval swing activates pacing & lowers valence / raises arousal.
+    w_emo = MoodWindow()
+    obs_shock = w_emo.observe(50, 5, eval_swing=-320.0)
+    assert obs_shock['channels']['pacing']['active']
+    assert obs_shock['valence'] < 0.0 and obs_shock['arousal'] > 0.0
+    assert 'confused' in AFFECT_STATES
+
+    # 6. Match extends nudge_delay and uses patient tone during 'confused'.
+    m = Match(offline=True)
+    try:
+        m.think_times.extend([10.0, 12.0])
+        m.started = monotonic() - 25.0
+        m.game.check = True
+        assert m.observe()['affect_state'] == 'confused'
+        assert 'không gian' in m.tone()
+        assert m.nudge_delay() > 24.0
+    finally:
+        m.close()
+
+
+def test_actor_attribution_surrender_winner_and_stale_appraisal_cancellation():
+    from hri_xiangqi.coach import move_event_fact
+
+    m = Match(audio=True)
+    m.live.ready = True
+    m.live.audio = m.live.sound = True
+    m.live.send = Mock(return_value=True)
+    m.pool.submit = lambda fn, fen, legal, level: _immediate(
+        [('H3E3', 80), ('B3E3', 75)] if fn is evaluate else list(legal[:1])
+    )
+    try:
+        # 1. Black opening reply sends third-person react with actor='may' and NO 'Mình'.
+        m.play('H3E3')
+        m.tick()
+        m.live.event('decision', {'request': m.live.request_id, 'option': 1})
+        m.tick()
+        assert len(m.game.turns) == 2 and not m.game.turns[-1].red
+        assert m.partner.note is not None and m.partner.note.actor == 'may'
+        assert 'Mây (quân Đen)' in m.partner.note.fact
+        assert 'Mình' not in m.partner.note.fact
+        m.partner.note = replace(m.partner.note, when=monotonic() - 1)
+        m.tick()
+        kind, payload = m.live.send.call_args.args
+        assert kind == 'react' and payload['actor'] == 'may'
+        assert 'Mây (quân Đen)' in payload['fact'] and 'Mình' not in payload['fact']
+
+        # 2. prompt_for() and board() clearly attribute Black's move to Mây (Đen).
+        prompt = m.live.prompt_for('Mình đi gì tiếp nhỉ?')
+        assert 'Mây (Đen) vừa đi' in prompt
+        assert 'Mình vừa đi' not in prompt
+        pkt = m.live.board()
+        assert pkt['recent'][-1]['who'] == 'Mây (Đen)'
+        assert pkt['recent'][0]['who'] == 'Người chơi (Đỏ)'
+        assert len(json.dumps(pkt, ensure_ascii=False).encode()) < 3900
+
+        # 3. Red appraisal uses actor='player' with third-person fact and cancels when stale.
+        m.live.reset_turn()
+        m.live.send.reset_mock()
+        m.game.commit(m.game.plan('B3B10'))
+        fact_red = move_event_fact(m.game)
+        assert 'Người chơi (quân Đỏ)' in fact_red and 'Mình' not in fact_red
+        m.comment(
+            'Bạn bắt gọn Mã ở B10 bằng Pháo rồi, hay đấy.',
+            fact=fact_red,
+            actor='player',
+            version=m.command_version(),
+        )
+        # If board advances (e.g. Black moves) before delayed appraisal fires -> cancel it.
+        m.game.commit(m.game.plan(m.game.legal[0]))
+        m.partner.note = replace(m.partner.note, when=monotonic() - 1)
+        m.tick()
+        m.live.send.assert_not_called()
+
+        # When version still matches -> fires react with actor='player'.
+        m.game.commit(m.game.plan('H1G3' if 'H1G3' in m.game.legal else m.game.legal[0]))
+        fact_red2 = move_event_fact(
+            m.game, {'excluded': '', 'loss_cp': 0, 'challenge_elo': 1550, 'mate_swing': False}
+        )
+        assert 'Người chơi (quân Đỏ)' in fact_red2 and 'sắc' in fact_red2
+        assert 'Elo' not in fact_red2 and 'cp' not in fact_red2.lower()
+        m.comment(
+            'Nước Mã ở G3 sắc thật.',
+            fact=fact_red2,
+            actor='player',
+            version=m.command_version(),
+        )
+        m.partner.note = replace(m.partner.note, when=monotonic() - 1)
+        m.tick()
+        kind, payload = m.live.send.call_args.args
+        assert kind == 'react' and payload['actor'] == 'player'
+
+        # 4. Surrender parsing variants + unambiguous winner via recall (typed/UI) and say_exactly (voice).
+        assert classify('Cho mình đầu hàng nhé', Game(), spoken=True)[0] == 'surrender'
+        assert classify('Mình xin đầu hàng', Game(), spoken=True)[0] == 'surrender'
+        assert classify('Cho em xin thua', Game(), spoken=True)[0] == 'surrender'
+
+        m.live.reset_turn()
+        m.live.send.reset_mock()
+        m.hear('Cho mình đầu hàng nhé')
+        assert m.game.result == 'black'
+        assert m.partner.note is not None and m.partner.note.exact is True
+        assert 'đầu hàng' in m.partner.note.line and 'mình thắng' in m.partner.note.line
+        m.partner.note = replace(m.partner.note, when=monotonic() - 1)
+        m.tick()
+        kind, spoken_line = m.live.send.call_args.args
+        assert kind == 'recall' and 'mình thắng' in spoken_line
+
+        post_prompt = m.live.prompt_for('Ai thắng ván này?')
+        assert 'Mây (Đen) thắng' in post_prompt
+        post_board = m.live.board()
+        assert post_board['winner'] == 'Mây (Đen) thắng'
+        assert len(json.dumps(post_board, ensure_ascii=False).encode()) < 3900
+
+        # Voice surrender preview also clearly states Mây won.
+        m.hear('Ván mới')
+        m.play('H3E3')
+        m.live.reset_turn()
+        m.live.event('input', 'Mình xin đầu hàng.')
+        preview = m.live.board()
+        assert 'đầu hàng' in preview['say_exactly'] and 'ván thắng' in preview['say_exactly']
+    finally:
+        m.close()
+
+
+def test_live_controller_echo_chunk_allows_leading_fillers_and_rejects_inverted_winner():
+    scripts_dir = str(Path(__file__).resolve().parents[2] / 'hri_live_voice/scripts')
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    pytest.importorskip('google.genai')
+    import live_controller
+
+    c = live_controller.LiveController(True, xiangqi=True)
+    c.echo = 'Ừ, bạn đầu hàng nên mình nhận ván thắng này nhé.'
+    c.transcript = 'Ừ, bạn đầu hàng'
+    assert c.echo_chunk(b'1234') == b'1234'
+
+    c.clear_echo()
+    c.echo = 'Ok, mình xếp lại bàn mới ngay nhé.'
+    c.transcript = 'mình xếp lại bàn mới'
+    assert c.echo_chunk(b'5678') == b'5678'
+
+    c.clear_echo()
+    c.echo = 'Ừ, bạn đầu hàng nên mình nhận ván thắng này nhé.'
+    c.transcript = 'Chúc mừng bạn thắng'
+    assert c.echo_chunk(b'1234') == b''

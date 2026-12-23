@@ -183,9 +183,9 @@ def board_context(game):
     if abs(diff) < 1.5:
         balance = 'Hai bên đang khá cân quân'
     elif diff > 0:
-        balance = 'Bạn đang nhỉnh hơn về lực lượng'
+        balance = 'Người chơi (Đỏ) đang nhỉnh hơn về lực lượng'
     else:
-        balance = 'Mình đang dẫn nhẹ về lực lượng'
+        balance = 'Mây (Đen) đang dẫn nhẹ về lực lượng'
     return {'phase': phase, 'balance': balance, 'diff': round(diff, 1)}
 
 
@@ -273,14 +273,49 @@ def story_summary(game):
     if major_lost_red or major_lost_black:
         parts.append(f'đổi quân mạnh {major_lost_black}-{major_lost_red}')
     if game.check:
-        parts.append('đang chiếu Tướng')
+        if game.turns:
+            mover = 'Người chơi (Đỏ)' if game.turns[-1].red else 'Mây (Đen)'
+            parts.append(f'{mover} đang chiếu Tướng')
+        else:
+            parts.append('đang chiếu Tướng')
     elif game.turns and len(game.turns[-1].steps) > 1:
+        mover = 'Người chơi (Đỏ)' if game.turns[-1].red else 'Mây (Đen)'
         taken = TILES[game.turns[-1].steps[0].tile].upper()
-        parts.append(f'vừa ăn {NAMES[taken]}')
+        parts.append(f'{mover} vừa ăn {NAMES[taken]}')
     summary = ', '.join(parts)
     if len(summary) > 118:
         summary = summary[:115].rstrip(' ,') + '…'
     return summary
+
+
+def move_event_fact(game, grade_entry=None):
+    """Third-person, unambiguous event fact for Gemini Live (no 'Mình' or Elo/cp leaks)."""
+    if not game.turns:
+        return ''
+    turn = game.turns[-1]
+    actor = 'Người chơi (quân Đỏ)' if turn.red else 'Mây (quân Đen)'
+    opponent = 'Mây' if turn.red else 'Người chơi'
+    src, dst = squares(turn.move)
+    kind = NAMES[game.board[dst].upper()]
+    if len(turn.steps) > 1:
+        victim = NAMES[TILES[turn.steps[0].tile].upper()]
+        desc = f'{actor} vừa dùng {kind} từ {src} ăn {victim} ở {dst}'
+    else:
+        desc = f'{actor} vừa đi {kind} từ {src} sang {dst}'
+    if not turn.red and len(game.turns) == 2:
+        desc += ' để đáp lại nước khai cuộc của Người chơi'
+    if game.check:
+        desc += f', đang chiếu Tướng {opponent}'
+    elif not turn.red and kind == 'Tốt' and int(src[1:]) == 6 and int(dst[1:]) == 5:
+        desc += ', đưa Tốt Đen qua sông'
+    if turn.red and grade_entry and not grade_entry.get('excluded'):
+        loss_cp = grade_entry.get('loss_cp')
+        challenge_elo = grade_entry.get('challenge_elo') or 0
+        if loss_cp is not None and loss_cp <= 10 and challenge_elo >= 1450:
+            desc += ' (nước đi rất sắc và chính xác)'
+        elif grade_entry.get('mate_swing') or (loss_cp is not None and loss_cp >= 220):
+            desc += ' (nước đi hơi mạo hiểm, để lộ sơ hở)'
+    return desc + '.'
 
 
 def player_appraisal(game, grade_entry, mood_hint, role='friend'):

@@ -19,7 +19,14 @@ from .adaptation import (
     save_profile,
     speech_sentiment,
 )
-from .coach import advice, board_context, opening_name, player_appraisal, reaction
+from .coach import (
+    advice,
+    board_context,
+    move_event_fact,
+    opening_name,
+    player_appraisal,
+    reaction,
+)
 from .dialogue import interpret, offline_small_talk, recent
 from .game import Game, evaluate, rank_moves, reset_route
 from .speech import XiangqiLive, mood_report
@@ -31,6 +38,10 @@ class Note:
     line: str
     shown: bool = False
     invitation: str = ''
+    fact: str = ''
+    actor: str = ''
+    exact: bool = False
+    version: tuple = None
 
 
 @dataclass
@@ -82,6 +93,8 @@ class Match:
         self.profile_draws = saved.get('draws', 0)
         self.last_appraisal_turn = -10
         self.think_times = deque(maxlen=6)
+        self.last_eval_cp = None
+        self.last_eval_swing = 0.0
         self.override = level
         self.debug = debug
         self.report = None
@@ -203,6 +216,7 @@ class Match:
             last_grade=last_grade,
             material_diff=mat_diff,
             in_check=self.game.check,
+            eval_swing=getattr(self, 'last_eval_swing', 0.0),
         )
 
     def observe(self):
@@ -237,8 +251,11 @@ class Match:
         else:
             avg_think = sum(self.think_times) / len(self.think_times)
             base = float(max(30.0, min(75.0, round(avg_think * 2.2))))
-        if self.observe().get('affect_state') == 'tired':
+        affect = self.observe().get('affect_state', 'balanced')
+        if affect == 'tired':
             return float(min(95.0, round(base * 1.35)))
+        if affect == 'confused':
+            return float(min(90.0, round(base * 1.25)))
         return base
 
     def tone(self):
@@ -254,6 +271,8 @@ class Match:
         affect = obs.get('affect_state', 'balanced')
         if affect == 'tired':
             base = 'Giọng nhẹ nhàng, êm dịu, nói ngắn gọn để người chơi đỡ mệt, không giục.'
+        elif affect == 'confused':
+            base = 'Giọng điềm tĩnh, khuyến khích nhẹ, để người chơi có không gian tự tìm nước mà không vội tiết lộ lời giải.'
         elif affect == 'bored':
             base = 'Giọng hoạt bát, pha chút đùa hóm hỉnh và khơi gợi thế cờ kịch tính để tăng hứng thú.'
         elif trend == 'vui' or affect == 'flow':
@@ -564,6 +583,8 @@ class Match:
                 self.mood.add_behavior('undo', monotonic())
             else:
                 self.mood = MoodWindow()
+                self.last_eval_cp = None
+                self.last_eval_swing = 0.0
             self.assisted.clear()
             # Retain exactly one rating snapshot for each remaining red turn.
             del self.rounds[(len(self.game.history) + 1) // 2 :]
@@ -591,7 +612,12 @@ class Match:
             if not result.red:
                 line = reaction(self.game)
                 if line:
-                    self.comment(line)
+                    self.comment(
+                        line,
+                        fact=move_event_fact(self.game),
+                        actor='may',
+                        version=self.command_version(),
+                    )
         self.report_state()
 
     def start_review(self, move, fen, legal):
@@ -608,6 +634,13 @@ class Match:
     def finish_review(self, move, scores, skip=''):
         previous = self.rounds[-1] if self.rounds else self.seed_rating
         rating = grade(previous, move, scores, skip)
+        if scores and abs(scores[0][1]) < 90000:
+            best_cp = float(scores[0][1])
+            if getattr(self, 'last_eval_cp', None) is not None:
+                self.last_eval_swing = max(-1000.0, min(1000.0, best_cp - self.last_eval_cp))
+            else:
+                self.last_eval_swing = 0.0
+            self.last_eval_cp = best_cp
         if not rating.get('excluded'):
             loss_cp = rating.get('loss_cp')
             ch_elo = rating.get('challenge_elo') or 0
@@ -635,7 +668,12 @@ class Match:
                 )
                 if appraisal:
                     self.last_appraisal_turn = len(self.game.turns)
-                    self.comment(appraisal)
+                    self.comment(
+                        appraisal,
+                        fact=move_event_fact(self.game, rating),
+                        actor='player',
+                        version=self.command_version(),
+                    )
             self.think()
 
     def update_reply(self, rating, *, replace=False):
@@ -646,6 +684,7 @@ class Match:
         self.context['grade'] = rating
         self.context['reply_due'] = not self.game.result
         self.rounds.append(self.context)
+        self.mood.record_state(self.context.get('affect_state', 'balanced'), monotonic())
         self.persist_profile()
         if self.debug:
             print(
@@ -677,27 +716,39 @@ class Match:
         name = f' {self.dialogue.name}' if self.dialogue.name else ''
         self.notice(self.game.reason + ' · ' + self.status)
         if announce:
-            endings = {
-                'red': (
-                    f'Bạn thắng rồi{name}, ván này hay thật đấy!',
-                    f'Chúc mừng{name} nha, nước cờ sắc quá!',
-                ),
-                'black': (
-                    f'Ván này mình may hơn chút rồi. Làm thêm ván nữa không{name}?',
-                    'Mình thắng ván này nhé. Lúc nào muốn gỡ cứ bảo “Ván mới” nha!',
-                ),
-                'draw': (
-                    f'Hòa rồi{name}, hai bên ngang tài ngang sức thật!',
-                    'Cân kèo quá, chia đôi điểm ván này nhé!',
-                ),
-            }
-            options = endings[self.game.result]
-            self.comment(options[total % len(options)])
+            if self.game.result == 'black' and self.game.reason == 'Bạn đầu hàng':
+                line = f'Ừ, bạn đầu hàng nên ván này mình thắng nhé{name}. Lúc nào muốn làm ván mới cứ bảo mình!'
+            else:
+                endings = {
+                    'red': (
+                        f'Bạn thắng rồi{name}, ván này hay thật đấy!',
+                        f'Chúc mừng{name} nha, nước cờ sắc quá!',
+                    ),
+                    'black': (
+                        f'Ván này mình thắng rồi{name}. Làm thêm ván nữa không?',
+                        'Mình thắng ván này nhé. Lúc nào muốn gỡ cứ bảo “Ván mới” nha!',
+                    ),
+                    'draw': (
+                        f'Hòa rồi{name}, hai bên ngang tài ngang sức thật!',
+                        'Cân kèo quá, chia đôi điểm ván này nhé!',
+                    ),
+                }
+                options = endings[self.game.result]
+                line = options[total % len(options)]
+            self.comment(line, exact=True, version=self.command_version())
         self.report_state()
 
-    def comment(self, line, *, invitation=''):
+    def comment(self, line, *, invitation='', fact='', actor='', exact=False, version=None):
         if self.live.commentary:
-            self.partner.note = Note(monotonic() + 0.45, line, invitation=invitation)
+            self.partner.note = Note(
+                monotonic() + 0.45,
+                line,
+                invitation=invitation,
+                fact=fact,
+                actor=actor,
+                exact=exact,
+                version=version,
+            )
 
     def think(self, *, hint=False):
         self.feedback = ''
@@ -841,8 +892,10 @@ class Match:
                 self.comment(nudges[len(self.game.turns) % len(nudges)], invitation='hint')
         note = self.partner.note
         if note:
+            stale = note.version is not None and note.version != self.command_version()
             if (
-                self.live.queue
+                stale
+                or self.live.queue
                 or (not note.shown and not self.live.commentary)
                 or monotonic() - note.when > 8
             ):
@@ -852,10 +905,15 @@ class Match:
                 if note.invitation and self.ready:
                     self.dialogue.invitation = self.command_version(), monotonic(), note.invitation
                 if self.live.ready and self.live.sound:
-                    if note.shown or note.invitation:
+                    if note.shown or note.invitation or note.exact:
                         self.live.announce(note.line, shown=note.shown)
                     else:
-                        self.live.react(note.line, note.line, tone=self.tone())
+                        self.live.react(
+                            note.fact or note.line,
+                            note.line,
+                            tone=self.tone(),
+                            actor=note.actor,
+                        )
                 elif not note.shown:
                     self.notice(note.line, 'Mây')
 

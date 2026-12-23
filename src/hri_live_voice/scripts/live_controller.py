@@ -62,6 +62,13 @@ XIANGQI = """Bạn là Mây, người bạn thân ngồi đối diện chơi c�
 Bạn cầm Đen ở trên, người chơi cầm Đỏ ở dưới, Đỏ đi trước. Cột A đến I từ trái
 sang phải, hàng 1 đến 10 từ dưới lên. Ví dụ H3E3 là Pháo 2 bình 5 của Đỏ.
 K là Tướng, A Sĩ, B Tượng, N Mã, R Xe, C Pháo, P Tốt. Chữ hoa Đỏ, chữ thường Đen.
+QUY TẮC PHÂN BIỆT PHE (BẮT BUỘC):
+- side="red" là nước của Người chơi (Bạn). side="black" là nước của Mây (Mình).
+- Chỉ khen nước đi của người chơi khi side="red". Tuyệt đối KHÔNG khen người chơi
+  về nước đi do Mây (side="black") vừa đi và KHÔNG nhận nhầm nước của Mây là của bạn.
+- Khi result="black" hoặc người chơi đầu hàng ("đầu hàng", "xin thua", "chịu thua"),
+  Mây (Đen) thắng — tuyệt đối KHÔNG nói người chơi thắng và KHÔNG chúc mừng người chơi thắng.
+  Chỉ chúc mừng người chơi thắng khi result="red".
 Nói tiếng Việt tự nhiên, ấm áp và gần gũi như hai người bạn đang đánh cờ giải trí.
 Dùng tiểu từ tiếng Việt (nhé, nha, đấy, à, ừ) vừa phải, không sáo rỗng, không khen lấy lệ
 và không kết thúc mọi câu bằng câu hỏi. Khi xác nhận lệnh nhanh thì đáp gọn một câu tự nhiên;
@@ -243,7 +250,7 @@ class LiveController:
             if len(self.samples) < 48000:
                 self.samples.extend(data)
             return b''
-        target = words(self.echo)
+        target = _strip_lead_fillers(self.echo) or words(self.echo)
         cleaned = _strip_lead_fillers(self.transcript)
         if not cleaned:
             if len(self.samples) < 48000:
@@ -306,11 +313,29 @@ class LiveController:
                     payload = msg['value'] if isinstance(msg['value'], dict) else {'fact': str(msg['value'])}
                     fact = payload.get('fact', '')
                     tone = payload.get('tone', '')
+                    actor = payload.get('actor', '')
+                    if actor == 'may':
+                        role_note = (
+                            'Nước này do CHÍNH MÂY (quân Đen) vừa đi, KHÔNG phải người chơi. '
+                            'Tuyệt đối không khen người chơi hay nói người chơi vừa đi nước này.'
+                        )
+                    elif actor == 'player':
+                        role_note = (
+                            'Nước này do NGƯỜI CHƠI (quân Đỏ) vừa đi, KHÔNG phải Mây. '
+                            'Nhận xét hướng về nước đi của người chơi (gọi là "bạn").'
+                        )
+                    else:
+                        role_note = (
+                            'Lưu ý: Mây cầm quân Đen, Người chơi cầm quân Đỏ; '
+                            'không đảo ngược ai đi hoặc ai thắng.'
+                        )
                     prompt = (
-                        'Sự kiện vừa xảy ra trên bàn (đã xác nhận). '
-                        'Phản ứng tự nhiên đúng một câu ngắn bằng tiếng Việt như bạn cùng chơi, '
+                        '[HỆ THỐNG BÀN CỜ — KHÔNG PHẢI LỜI NGƯỜI CHƠI] '
+                        f'{role_note} '
+                        'Phản ứng tự nhiên đúng một câu ngắn bằng tiếng Việt như bạn cùng chơi '
+                        '(Mây xưng mình, gọi người chơi là bạn), '
                         'không gọi read_board, không bịa thêm nước đi hay tọa độ khác. '
-                        f'Thông tin: {fact}'
+                        f'Sự kiện đã xác nhận: {fact}'
                     )
                     if tone:
                         prompt += f' Sắc thái: {tone}'

@@ -19,6 +19,17 @@ EXPRESSION_LABELS = {
     5: 'buon',
     6: 'ngac_nhien',
 }
+# Russell Circumplex (Valence, Arousal) anchors for MobileFaceNet 7 classes:
+# 0: angry, 1: disgust, 2: fear, 3: happy, 4: neutral, 5: sad, 6: surprise
+EXPRESSION_VA = {
+    0: (-0.75, 0.75),
+    1: (-0.70, 0.30),
+    2: (-0.65, 0.65),
+    3: (0.85, 0.45),
+    4: (0.00, -0.10),
+    5: (-0.85, -0.45),
+    6: (0.35, 0.85),
+}
 
 
 def head_pose_engaged(face) -> bool:
@@ -114,34 +125,62 @@ class ExpressionClassifier:
         self.min_confidence = min_confidence
         self.nose_y = None
         self.engaged = True
+        self.last_confidence = 0.0
+        self.last_valence = 0.0
+        self.last_arousal = 0.0
         self.baseline = BaselineCalibrator()
         self.detector = cv2.FaceDetectorYN.create(
             str(model_dir / FACE_MODEL), '', (320, 320), 0.85,
         )
         self.network = cv2.dnn.readNetFromONNX(str(model_dir / EXPRESSION_MODEL))
 
-    def classify_probabilities(self, probabilities):
+    def classify_probabilities_details(self, probabilities):
         probs = np.asarray(probabilities, dtype=np.float64)
         total = float(probs.sum())
         if probs.size != 7 or total <= 0.0 or not np.isfinite(probs).all():
-            return UNKNOWN
+            self.last_confidence = 0.0
+            self.last_valence = 0.0
+            self.last_arousal = 0.0
+            return {
+                'label': UNKNOWN,
+                'confidence': 0.0,
+                'valence': 0.0,
+                'arousal': 0.0,
+                'probs': np.zeros(7, dtype=np.float64),
+            }
         probs = probs / total
         baseline = getattr(self, 'baseline', None)
         if baseline is not None:
             baseline.observe(probs)
             probs = baseline.adjust(probs)
+        valence = float(sum(probs[i] * EXPRESSION_VA[i][0] for i in range(7)))
+        arousal = float(sum(probs[i] * EXPRESSION_VA[i][1] for i in range(7)))
         winner = int(np.argmax(probs))
         confidence = float(probs[winner])
+        self.last_confidence = confidence
+        self.last_valence = round(max(-1.0, min(1.0, valence)), 3)
+        self.last_arousal = round(max(-1.0, min(1.0, arousal)), 3)
         if confidence < self.min_confidence:
-            return UNKNOWN
+            label = UNKNOWN
         # Avoid mistaking a focused, slightly downward chess gaze for sadness
         # when neutral probability is nearly tied with sad.
-        if winner == 5 and probs[4] >= 0.32 and (probs[5] - probs[4]) < 0.08:
-            return 'binh_thuong'
+        elif winner == 5 and probs[4] >= 0.32 and (probs[5] - probs[4]) < 0.08:
+            label = 'binh_thuong'
         # Avoid mistaking furrowed concentration brows for tension/anger.
-        if winner == 0 and probs[4] >= 0.30 and (probs[0] - probs[4]) < 0.10:
-            return 'binh_thuong'
-        return EXPRESSION_LABELS.get(winner, UNKNOWN)
+        elif winner == 0 and probs[4] >= 0.30 and (probs[0] - probs[4]) < 0.10:
+            label = 'binh_thuong'
+        else:
+            label = EXPRESSION_LABELS.get(winner, UNKNOWN)
+        return {
+            'label': label,
+            'confidence': round(confidence, 3),
+            'valence': self.last_valence,
+            'arousal': self.last_arousal,
+            'probs': probs,
+        }
+
+    def classify_probabilities(self, probabilities):
+        return self.classify_probabilities_details(probabilities)['label']
 
     def classify(self, frame):
         self.nose_y = None

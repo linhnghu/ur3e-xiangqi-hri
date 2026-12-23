@@ -227,7 +227,7 @@ class LiveSession:
         self.exact_line = line
         self.send('recall', line)
 
-    def react(self, fact, fallback_line, tone=''):
+    def react(self, fact, fallback_line, tone='', actor=''):
         """Let Gemini 4 Live phrase a short, natural reaction to a confirmed board event."""
         if not self.sound:
             self.solo.dialogue.lines.append(('Mây', fallback_line))
@@ -236,7 +236,10 @@ class LiveSession:
         self.shown = False
         self.automatic = True
         self.exact_line = ''
-        self.send('react', {'fact': fact, 'tone': tone})
+        payload = {'fact': fact, 'tone': tone}
+        if actor:
+            payload['actor'] = actor
+        self.send('react', payload)
 
     def prompt_for(self, text):
         return 'Bạn cùng chơi đang hỏi chuyện: ' + text

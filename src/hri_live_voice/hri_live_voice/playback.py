@@ -132,17 +132,40 @@ class PlaybackGuard:
         return pcm
 
 
+def _estimate_f0(samples: np.ndarray, rate: int = 16000) -> float | None:
+    """Lightweight normalized autocorrelation pitch estimate in [75, 420] Hz."""
+    n = samples.size
+    min_lag = max(1, rate // 420)
+    max_lag = min(n - 2, rate // 75)
+    if max_lag <= min_lag:
+        return None
+    energy = float(np.dot(samples, samples))
+    if energy <= 1e-4:
+        return None
+    size = 1 << (2 * n - 1).bit_length()
+    spec = np.fft.rfft(samples, size)
+    acf = np.fft.irfft(spec * spec.conj(), size)[: max_lag + 1]
+    window = acf[min_lag : max_lag + 1]
+    if window.size == 0:
+        return None
+    peak_idx = int(np.argmax(window))
+    if float(window[peak_idx]) / energy < 0.55:
+        return None
+    return float(rate / (min_lag + peak_idx))
+
+
 class ProsodyTracker:
     """Lightweight local speaker-normalized prosody cues on 40 ms 16 kHz s16le frames."""
 
     SPEECH_RMS = 450.0
-    MIN_SPEECH_FRAMES = 8
+    MIN_SPEECH_FRAMES = 5
     END_SILENCE_FRAMES = 12
     MAX_UTTERANCE_FRAMES = 125
 
     def __init__(self):
         self._rms_baseline = deque(maxlen=12)
         self._zcr_baseline = deque(maxlen=12)
+        self._f0_baseline = deque(maxlen=12)
         self._reset_utterance()
 
     def _reset_utterance(self):
@@ -152,6 +175,7 @@ class ProsodyTracker:
         self._silence_frames = 0
         self._speech_rms = []
         self._speech_zcr = []
+        self._speech_f0 = []
 
     def feed(self, pcm: bytes):
         if not pcm or len(pcm) < 2:
@@ -173,6 +197,9 @@ class ProsodyTracker:
             self._silence_frames = 0
             self._speech_rms.append(rms)
             self._speech_zcr.append(zcr)
+            f0 = _estimate_f0(samples)
+            if f0 is not None:
+                self._speech_f0.append(f0)
         else:
             self._silence_frames += 1
         if self._silence_frames < self.END_SILENCE_FRAMES and self._total_frames < self.MAX_UTTERANCE_FRAMES:
@@ -183,11 +210,18 @@ class ProsodyTracker:
         mean_rms = float(np.mean(self._speech_rms))
         rms_std = float(np.std(self._speech_rms))
         mean_zcr = float(np.mean(self._speech_zcr))
+        mean_f0 = float(np.median(self._speech_f0)) if self._speech_f0 else None
+        voiced_ratio = len(self._speech_f0) / max(1, self._speech_frames)
         active_ratio = self._speech_frames / max(1, self._total_frames)
+        confidence = round(
+            max(0.35, min(0.95, 0.40 + 0.30 * min(1.0, self._speech_frames / 20.0) + 0.25 * voiced_ratio)),
+            3,
+        )
         calibrated = len(self._rms_baseline) >= 2
         if not calibrated:
             energy_ratio = 1.0
             score = 55
+            arousal = 0.0
             tag = 'binh_thuong'
         else:
             base_rms = max(150.0, float(np.median(self._rms_baseline)))
@@ -195,21 +229,31 @@ class ProsodyTracker:
             energy_ratio = mean_rms / base_rms
             zcr_ratio = mean_zcr / base_zcr
             expressiveness = rms_std / max(100.0, mean_rms)
-            raw_score = (
-                50.0
-                + max(-22.0, min(22.0, (energy_ratio - 1.0) * 35.0))
-                + max(-15.0, min(15.0, (active_ratio - 0.65) * 40.0))
-                + max(-13.0, min(13.0, (zcr_ratio - 1.0) * 18.0 + (expressiveness - 0.35) * 20.0))
-            )
+            energy_term = max(-26.0, min(26.0, (energy_ratio - 1.0) * 40.0))
+            cadence_term = max(-14.0, min(14.0, (active_ratio - 0.60) * 35.0))
+            dyn_term = max(-10.0, min(10.0, (zcr_ratio - 1.0) * 14.0 + (expressiveness - 0.30) * 18.0))
+            if mean_f0 is not None and len(self._speech_f0) >= 3 and len(self._f0_baseline) >= 2:
+                base_f0 = max(75.0, float(np.median(self._f0_baseline)))
+                f0_ratio = mean_f0 / base_f0
+                pitch_term = max(-10.0, min(10.0, (f0_ratio - 1.0) * 28.0))
+            else:
+                pitch_term = 0.0
+            raw_score = 50.0 + energy_term + cadence_term + dyn_term + pitch_term
             score = int(round(max(0.0, min(100.0, raw_score))))
+            arousal = round(max(-1.0, min(1.0, (score - 50.0) / 38.0)), 3)
             tag = 'hao_hung' if score >= 65 else 'tram' if score <= 35 else 'binh_thuong'
         self._rms_baseline.append(mean_rms)
         self._zcr_baseline.append(mean_zcr)
+        if mean_f0 is not None:
+            self._f0_baseline.append(mean_f0)
         self._reset_utterance()
         return {
             'score': score,
             'tag': tag,
             'energy_ratio': round(energy_ratio, 2),
             'active_ratio': round(active_ratio, 2),
+            'f0_hz': round(mean_f0, 1) if mean_f0 is not None else None,
+            'arousal': arousal,
+            'confidence': confidence,
             'calibrated': calibrated,
         }

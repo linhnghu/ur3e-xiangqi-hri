@@ -238,7 +238,8 @@ def surrender_clean_request(raw, plain, is_question=False):
     # Strip conversational framing while preserving "lai" in "choi lai" / "xep lai".
     cleaned = re.sub(
         r'^(?:(?:may oi|may|ban|robot oi|thoi|u|um|ok|duoc|vay|the|hay|lam on|'
-        r'nho ban|nho may|nho|toi muon|minh muon|to muon|em muon|van nay) )+',
+        r'nho ban|nho may|nho|toi muon|minh muon|to muon|em muon|'
+        r'cho minh|cho toi|cho to|cho em|van nay) )+',
         '',
         text.strip(),
     )
@@ -253,14 +254,14 @@ def surrender_clean_request(raw, plain, is_question=False):
     if not cleaned:
         return None
     if re.fullmatch(
-        r'(?:(?:minh|toi|to|em) )?(?:dau hang|xin thua|chiu thua|nhan thua|xin hang)'
+        r'(?:(?:minh|toi|to|em) )?(?:dau hang|xin dau hang|xin thua|chiu thua|nhan thua|xin hang)'
         r'(?: van nay)?(?: roi| va| xong| tiep| luon)? '
         r'(?:don|don dep|thu don|xep|sap xep|choi|lam|danh|bat dau|reset)\b.*',
         cleaned,
     ):
         return 'surrender_reset'
     if re.fullmatch(
-        r'(?:(?:minh|toi|to|em) )?(?:dau hang|xin thua|chiu thua|nhan thua|xin hang)(?: van nay)?',
+        r'(?:(?:minh|toi|to|em) )?(?:dau hang|xin dau hang|xin thua|chiu thua|nhan thua|xin hang)(?: van nay)?',
         cleaned,
     ) or re.fullmatch(r'(?:minh|toi|to|em) thua(?: roi| van nay)?', cleaned):
         return 'surrender'
@@ -617,7 +618,19 @@ class XiangqiLive(LiveSession):
     def event(self, event, text=''):
         if event == 'prosody':
             if isinstance(text, dict) and isinstance(text.get('score'), (int, float)):
-                self.solo.mood.add_prosody(float(text['score']), monotonic(), str(text.get('tag', '')))
+                arousal = text.get('arousal') if isinstance(text.get('arousal'), (int, float)) else None
+                confidence = (
+                    float(text['confidence'])
+                    if isinstance(text.get('confidence'), (int, float))
+                    else 0.75
+                )
+                self.solo.mood.add_prosody(
+                    float(text['score']),
+                    monotonic(),
+                    str(text.get('tag', '')),
+                    arousal=float(arousal) if arousal is not None else None,
+                    confidence=confidence,
+                )
             return
         if event == 'speaker_echo':
             self.last_echo = monotonic(), text
@@ -656,7 +669,7 @@ class XiangqiLive(LiveSession):
     def prompt_for(self, text):
         match = self.solo
         ctx = board_context(match.game)
-        facts = [f'Đang ở {ctx["phase"]}, {ctx["balance"].lower()}']
+        facts = [f'Đang ở {ctx["phase"]}. {ctx["balance"]}']
         story = story_summary(match.game)
         if story:
             facts.append('Diễn biến: ' + story)
@@ -670,13 +683,26 @@ class XiangqiLive(LiveSession):
             if detail:
                 facts.append('Đang bàn, chưa đi. ' + detail)
         if match.game.turns:
-            facts.append(recall(match.game, match.game.turns[-1].red))
+            last_turn = match.game.turns[-1]
+            actor_label = 'Người chơi (Đỏ)' if last_turn.red else 'Mây (Đen)'
+            facts.append(f'Nước gần nhất: {actor_label} vừa đi ' + last_turn.label.replace('→', 'sang'))
+        if match.game.result:
+            winner_text = {
+                'red': 'Người chơi (Đỏ) thắng',
+                'black': 'Mây (Đen) thắng',
+                'draw': 'Hòa',
+            }[match.game.result]
+            reason_text = f' ({match.game.reason})' if match.game.reason else ''
+            facts.append(f'Kết quả ván: {winner_text}{reason_text}')
         if match.hint and not match.quiz:
             facts.append('Nước được đánh dấu là ' + match.hint)
         facts.append(match.status)
         facts.append(match.tone())
         return (
-            'Bối cảnh hiện tại. ' + '. '.join(f.rstrip('.') for f in facts) + '\nNgười chơi nói: ' + text
+            'Bối cảnh bàn cờ (Mây cầm Đen, Người chơi cầm Đỏ). '
+            + '. '.join(f.rstrip('.') for f in facts)
+            + '\nNgười chơi nói: '
+            + text
         )
 
     def opponent_won(self):
@@ -736,6 +762,16 @@ class XiangqiLive(LiveSession):
         game = match.game
         data = game.snapshot()
         data.pop('id')
+        data['recent'] = [
+            {**item, 'who': 'Người chơi (Đỏ)' if item['side'] == 'red' else 'Mây (Đen)'}
+            for item in data['recent']
+        ]
+        if game.result:
+            data['winner'] = {
+                'red': 'Người chơi (Đỏ) thắng',
+                'black': 'Mây (Đen) thắng',
+                'draw': 'Hòa',
+            }[game.result]
         ctx = board_context(game)
         data['phase'] = ctx['phase']
         data['balance'] = ctx['balance']
