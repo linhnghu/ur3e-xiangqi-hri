@@ -30,6 +30,7 @@ from .coach import (
 from .game import CELL, PAIR, squares
 
 PIECES = dict(zip(['xe', 'ma', 'tuong', 'si', 'voi', 'phao', 'tot', 'chot', 'soai'], 'RHKAECPPK'))
+RED_FILES = dict(zip('123456789', 'IHGFEDCBA'))
 DIRECTION = {'tien': '+', 'tan': '+', 'len': '+', 'binh': '=', 'ngang': '=', 'thoai': '-', 'lui': '-'}
 LETTERS = {
     'a': 'A',
@@ -639,6 +640,24 @@ def classify(text, game, *, spoken=False, choices=()):
             if candidates == ['C' + suffix]:
                 return 'move', notation[candidates[0]]
         return 'clarify', None
+    # Normalize mixed traditional file number + coordinate/capture phrasing
+    # (e.g. "pháo 2 ăn mã h10", "pháo 2 ăn mã", "pháo 8 sang e3", "xe 1 ăn tốt")
+    # BEFORE text_form() can turn "xe 1" into "C1".
+    file_prefix = re.match(
+        r'^((?:(?:dung|lay) )?)(xe|ma|phao|tot|chot|tuong|voi|si|soai) ?([1-9]) '
+        r'(an|bat|lay|diet|xoi|sang|den|toi|qua|vao|ra|len|xuong|lui|ve|tien|thoai|binh)\b(.*)$',
+        words,
+    )
+    if file_prefix:
+        lead, p_word, f_digit, verb, rest = file_prefix.groups()
+        col = RED_FILES[f_digit]
+        allowed_kinds = {
+            k.translate(str.maketrans('HE', 'NB'))
+            for k in requested_pieces(p_word, text, spoken=spoken)
+        }
+        on_file = [c for c, p in game.board.items() if c[0] == col and p in allowed_kinds]
+        if len(on_file) == 1:
+            raw = f'{lead}{p_word} {on_file[0]} {verb}{rest}'
     # Normalize the phrase before the spoken digit "tám" consumes "tâm".
     cmd = text_form(raw.replace('trung tam', 'giua'))
     # Natural Vietnamese capture commands:
@@ -998,8 +1017,9 @@ class XiangqiLive(LiveSession):
         if self.solo.quiz or not self.solo.game.red:
             return
         asked_cells, suggested_cells = coordinates(question), coordinates(answer)
-        if re.search(r'\b(?:dung|khong di|huy|khoan|hoac)\b', normalize(question)) or (
-            asked_cells and set(suggested_cells) - set(asked_cells)
+        q_check = normalize(re.sub(r'\bdùng\b', 'su_dung', question, flags=re.IGNORECASE))
+        if re.search(r'\b(?:dung|khong di|huy|khoan|hoac)\b', q_check) or (
+            len(asked_cells) == 2 and set(suggested_cells) - set(asked_cells)
         ):
             self.solo.dialogue.reference = None
             return
@@ -1007,8 +1027,10 @@ class XiangqiLive(LiveSession):
         move = None
         if len(asked_cells) == 2 and ''.join(asked_cells) in game.legal:
             move = ''.join(asked_cells)
-        elif not asked_cells:
-            move = _extract_unique_legal_move(game, answer)
+        elif len(asked_cells) <= 1:
+            candidate = _extract_unique_legal_move(game, answer)
+            if candidate and (not asked_cells or asked_cells[0] in squares(candidate)):
+                move = candidate
         if move:
             self.solo.dialogue.reference = (version or self.origin[0], monotonic(), move)
         elif asked_cells or suggested_cells:

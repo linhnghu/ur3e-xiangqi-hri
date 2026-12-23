@@ -1539,3 +1539,32 @@ def test_flexible_vietnamese_capture_moves_and_grounded_board_tactics():
         assert 'HỢP LỆ' in prompt and 'ngòi B8' in prompt
     finally:
         m.close()
+
+
+def test_mixed_file_number_capture_and_remember_single_cell_context():
+    # 1. Exact screenshot input "pháo 2 ăn mã h10" executes directly as H3H10!
+    g0 = Game()
+    assert classify('pháo 2 ăn mã h10', g0) == ('move', 'H3H10')
+    assert classify('pháo 2 ăn mã', g0) == ('move', 'H3H10')
+    assert classify('pháo 8 ăn mã b10', g0) == ('move', 'B3B10')
+    assert classify('pháo 2 sang e3', g0) == ('move', 'H3E3')
+    assert classify('pháo 8 vào giữa', g0) == ('move', 'B3E3')
+    assert classify('dùng pháo 2 ăn mã h10', g0) == ('move', 'H3H10')
+
+    # 2. Even if discussed in chat with 1 cell mentioned ("h10"), remember() keeps H3H10
+    #    so saying "đánh nước đó cho tôi" immediately executes H3H10!
+    m = Match(audio=True)
+    m.live.ready = True
+    m.live.send = Mock(return_value=True)
+    m.pool.submit = lambda fn, fen, legal, level: _immediate(
+        [('H3H10', 80), ('H3E3', 70)] if fn is evaluate else list(legal[:1])
+    )
+    try:
+        m.hear('Pháo 2 ăn mã H10 có được không?')
+        m.live.event('output', 'Được luôn bạn ơi, Pháo H3 có thể ăn Mã H10 nhờ ngòi H8 đấy!')
+        m.live.event('end')
+        assert m.reference() == 'H3H10'
+        m.hear('đánh nước đó cho tôi')
+        assert m.game.history == ['h3h10']
+    finally:
+        m.close()
