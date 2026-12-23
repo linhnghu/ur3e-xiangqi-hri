@@ -284,6 +284,56 @@ def surrender_clean_request(raw, plain, is_question=False):
     return None
 
 
+def pause_resume_request(raw, plain, is_question=False):
+    """Parse natural Vietnamese pause ('busy/wait') and resume phrases."""
+    if plain.startswith('tro chuyen '):
+        return None
+    text = raw
+    polite = re.fullmatch(r'(?:co the )?(.+?) duoc khong|co the (.+?) khong', text)
+    if polite:
+        text = polite[1] or polite[2]
+    elif is_question:
+        if re.fullmatch(r'(.+?) (?:nhe|nha|duoc chua|nhi|a)', text):
+            text = re.sub(r' (?:nhe|nha|duoc chua|nhi|a)$', '', text)
+        else:
+            return None
+    if _NON_COMMAND_DISCUSSION.search(text.replace('tam dung', 'tam nghi')):
+        return None
+    cleaned = re.sub(
+        r'^(?:(?:may oi|may|ban|robot oi|thoi|u|um|ok|duoc|vay|the|lam on|nho ban|nho may|'
+        r'cho minh|cho toi|cho to|cho em) )+',
+        '',
+        text.strip(),
+    )
+    cleaned = re.sub(r'\b(?:giup|cho|ho) (?:toi|minh|to|em)\b', '', cleaned)
+    cleaned = re.sub(
+        r'(?: (?:nhe|nha|voi|luon|di|nao|a|day|may oi|may|ban oi))+$',
+        '',
+        cleaned.strip(),
+    )
+    cleaned = ' '.join(cleaned.split())
+    if not cleaned:
+        return None
+    if re.fullmatch(
+        r'(?:(?:doi|cho)(?: (?:minh|toi|to|em))?(?: (?:mot |1 )?(?:chut|ti|teo|lat|phut|vai phut|giay|chut xiu)|'
+        r' (?:minh|toi|to|em) (?:nghe dien thoai|ra ngoai|lam viec|di ve sinh|di lay nuoc)(?: chut| ti)?)|'
+        r'(?:(?:minh|toi|to|em) )?(?:(?:hoi |dang )?ban(?: (?:mot |1 )?(?:chut|ti|lat|viec))?|'
+        r'co (?:chut|it) viec(?: ban)?|ra ngoai(?: chut| ti)?)|'
+        r'tam (?:dung|nghi)(?: (?:mot |1 )?(?:chut|ti|lat|van co))?|'
+        r'nghi tay(?: (?:mot |1 )?(?:chut|ti|lat))?)',
+        cleaned,
+    ):
+        return 'pause'
+    if re.fullmatch(
+        r'(?:(?:minh|toi|to|em) )?(?:quay lai|ve|xong|san sang|tro lai)(?: roi)?|'
+        r'tiep tuc(?: van co| choi)?|'
+        r'danh tiep',
+        cleaned,
+    ):
+        return 'resume'
+    return None
+
+
 def mood_report(text):
     """Accept a direct first-person statement, including a punctuated wake phrase."""
     plain = re.sub(r'^may oi[.!…]*\s+', '', normalize(text))
@@ -405,6 +455,9 @@ def classify(text, game, *, spoken=False, choices=()):
     table_cmd = surrender_clean_request(raw, plain, '?' in text)
     if table_cmd is not None:
         return table_cmd, None
+    pause_cmd = pause_resume_request(raw, plain, '?' in text)
+    if pause_cmd is not None:
+        return pause_cmd, None
     if reference_request(raw, plain, '?' in text):
         return 'reference', None
     if '?' in text or plain.startswith('tro chuyen '):
@@ -624,6 +677,12 @@ class XiangqiLive(LiveSession):
                     if isinstance(text.get('confidence'), (int, float))
                     else 0.75
                 )
+                self.solo.last_prosody = dict(text)
+                if hasattr(self.solo, 'log_debug'):
+                    self.solo.log_debug(
+                        'PROSODY',
+                        f'{text.get("tag", "")} ({text.get("score")}) F0={text.get("f0_hz")}Hz C={text.get("spectral_centroid_hz")}Hz',
+                    )
                 self.solo.mood.add_prosody(
                     float(text['score']),
                     monotonic(),

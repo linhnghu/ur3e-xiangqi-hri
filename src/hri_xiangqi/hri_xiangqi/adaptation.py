@@ -310,6 +310,17 @@ class MoodWindow(ExpressionWindow):
         self.behavior_events = deque(maxlen=20)
         self.state_history = deque(maxlen=6)
         self.visual_details = deque(maxlen=40)
+        self.last_visual_meta = {
+            'backend': 'none',
+            'label': 'khong_ro',
+            'confidence': 0.0,
+            'fatigue': 0.0,
+            'focus': 0.0,
+        }
+
+    def add(self, label, now):
+        super().add(label, now)
+        self.last_visual_meta['label'] = str(label)
 
     def add_visual_detail(self, detail, now):
         """Record continuous HSEmotion / MediaPipe blendshape telemetry alongside label."""
@@ -317,6 +328,16 @@ class MoodWindow(ExpressionWindow):
             return
         label = str(detail.get('label', 'khong_ro'))
         self.add(label, now)
+        conf = clamp(float(detail.get('confidence', 0.6)), 0.0, 1.0)
+        fatigue = clamp(float(detail.get('fatigue', 0.0)), 0.0, 1.0)
+        focus = clamp(float(detail.get('focus', 0.0)), 0.0, 1.0)
+        self.last_visual_meta = {
+            'backend': str(detail.get('backend', self.last_visual_meta['backend'] or 'none')),
+            'label': label,
+            'confidence': round(conf, 3),
+            'fatigue': round(fatigue, 3),
+            'focus': round(focus, 3),
+        }
         if label not in VISUAL_LABELS:
             return
         self.visual_details.append(
@@ -324,9 +345,9 @@ class MoodWindow(ExpressionWindow):
                 float(now),
                 clamp(float(detail.get('valence', 0.0)), -1.0, 1.0),
                 clamp(float(detail.get('arousal', 0.0)), -1.0, 1.0),
-                clamp(float(detail.get('confidence', 0.6)), 0.25, 1.0),
-                clamp(float(detail.get('fatigue', 0.0)), 0.0, 1.0),
-                clamp(float(detail.get('focus', 0.0)), 0.0, 1.0),
+                max(0.25, conf),
+                fatigue,
+                focus,
             )
         )
 
@@ -369,8 +390,15 @@ class MoodWindow(ExpressionWindow):
         recent = [(t, label) for t, label in self.samples if 0 <= now - t <= WINDOW]
         valid = [(t, label) for t, label in recent if label in VISUAL_LABELS]
         away_labels = sum(label == 'mat_tap_trung' for _, label in recent)
+        unknown_labels = sum(label == 'khong_ro' for _, label in recent)
         counts = Counter(label for _, label in valid)
         n = len(valid)
+        if len(recent) < 6 or now - recent[-1][0] > 3.0:
+            presence = 'unknown'
+        elif (n == 0 and unknown_labels >= 6) or (away_labels >= 6 and n < 3):
+            presence = 'absent'
+        else:
+            presence = 'present'
         span = valid[-1][0] - valid[0][0] if valid else 0
         tail = [label for _, label in valid[-5:]]
         visual_score = None
@@ -529,7 +557,7 @@ class MoodWindow(ExpressionWindow):
                 p_val += 0.40
                 p_aro += 0.35
                 pacing_tag = 'flow'
-            if away_labels >= 6:
+            if away_labels >= 6 and presence != 'absent':
                 p_score -= 15.0
                 p_aro -= 0.40
                 if pacing_tag == 'balanced':
@@ -645,7 +673,9 @@ class MoodWindow(ExpressionWindow):
                 or (prosody_tag == 'tram' and pacing_tag != 'flow' and score is not None and score <= 45)
             ):
                 affect_state = 'tired'
-            elif speech_tag == 'chan' or pacing_tag == 'bored' or (away_labels >= 6 and (score is None or score < 55)):
+            elif speech_tag == 'chan' or pacing_tag == 'bored' or (
+                away_labels >= 6 and presence != 'absent' and (score is None or score < 55)
+            ):
                 affect_state = 'bored'
             elif (
                 (speech_tag == 'boi_roi' and not stuck_repeat)
@@ -699,6 +729,7 @@ class MoodWindow(ExpressionWindow):
             'tired_labels': counts['met_moi'],
             'focused_labels': counts['tap_trung'],
             'away_labels': away_labels,
+            'presence': presence,
             'span_seconds': round(span, 1),
             'thinking_seconds': int(max(0, thinking)),
             'slow_adjustment': slow,
@@ -710,6 +741,13 @@ class MoodWindow(ExpressionWindow):
             'arousal': fused_arousal,
             'affect_state': affect_state,
             'channels': channels,
+            'visual_backend': self.last_visual_meta['backend'],
+            'visual_last_label': self.last_visual_meta['label'],
+            'visual_last_conf': round(float(self.last_visual_meta['confidence']), 3),
+            'visual_fatigue': visual_fatigue,
+            'visual_focus': visual_focus,
+            'behavior_counts': dict(b_counts),
+            'state_trail': [s for _, s in list(self.state_history)[-5:]],
         }
 
 

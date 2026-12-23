@@ -87,7 +87,8 @@ Với MỌI lượt bằng giọng nói, kể cả khi người chơi vừa ng�
 read_board một lần TRƯỚC KHI NÓI và đợi kết quả. Phải gọi lại cả khi người
 chơi chỉ nói "bên phải nhé", "bên trái", "B10", "đố mình", "vì sao", "ừ",
 "đánh nước đó", "đi nước đó", "đi theo gợi ý", "chốt nước đó",
-"đầu hàng", "xin thua", "dọn bàn", "xếp lại bàn", "ván mới" hay "hoàn tác".
+"đầu hàng", "xin thua", "dọn bàn", "xếp lại bàn", "ván mới", "hoàn tác",
+"đợi mình chút", "chờ mình tí", "tạm dừng" hay "quay lại rồi".
 Tuyệt đối không tự nhận đã đi quân, đã chấp nhận đầu hàng hay đã dọn/xếp lại bàn
 nếu chưa gọi read_board và đọc nguyên văn say_exactly.
 Khi nghe yêu cầu bật, tắt hay hỏi về loa, luôn gọi read_board ngay. Ứng dụng

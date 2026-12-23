@@ -150,6 +150,7 @@ class View:
         self.entry.bind('<Control-Return>', lambda _: self.send(chat=True))
         self.entry.bind('<KP_Enter>', lambda _: self.send())
         self.entry.bind('<Control-KP_Enter>', lambda _: self.send(chat=True))
+        self.entry.bind('<Key>', lambda _: self.m.touch_activity())
         self.tip = tk.Label(
             self.entry, fg=MUTED, bg=LIGHT, font=(FONT, 10), anchor='w', cursor='xterm', bd=0
         )
@@ -241,6 +242,10 @@ class View:
             command=self.flip_board,
         )
         menu.add_separator()
+        menu.add_command(
+            label='Tiếp tục ván cờ' if m.paused else 'Tạm dừng (chờ mình chút)',
+            command=lambda: self.quick_command('Tiếp tục' if m.paused else 'Tạm dừng'),
+        )
         menu.add_command(label='Gợi ý nước đi', command=lambda: self.quick_command('Gợi ý'))
         menu.add_command(
             label='Thôi đố' if m.quiz else 'Đố mình một câu',
@@ -305,6 +310,7 @@ class View:
 
     def click(self, event):
         m = self.m
+        m.touch_activity()
         self.entry.focus_set()
         if not m.ready or not m.game.red:
             return

@@ -119,6 +119,16 @@ class Match:
         self.offered = False
         self.greeted = False
         self.epoch = 0
+        self.paused = False
+        self.pause_started = None
+        self.paused_total = 0.0
+        self.was_paused_this_turn = False
+        self.absent_since = None
+        self.nudge_declines = 0
+        self.last_text_emotion = None
+        self.last_prosody = None
+        self.debug_events = deque(maxlen=12)
+        self.session_start = monotonic()
         if self.dialogue.name and self.last_opening:
             greeting = (
                 f'Chào {self.dialogue.name}, gặp lại bạn rồi! '
@@ -196,6 +206,8 @@ class Match:
             return 'Chờ UR3e'
         if self.game.result:
             return {'red': 'Bạn thắng', 'black': 'Mây thắng', 'draw': 'Hòa cờ'}[self.game.result]
+        if self.paused:
+            return 'Đang tạm dừng   ·   Chờ bạn'
         if self.quiz:
             return f'Câu đố {self.quiz_index}   ·   Chọn ô đích'
         if self.busy:
@@ -219,9 +231,67 @@ class Match:
             eval_swing=getattr(self, 'last_eval_swing', 0.0),
         )
 
+    def _effective_thinking(self, now):
+        if self.started is None:
+            return 0.0
+        active_pause = max(0.0, now - self.pause_started) if (self.paused and self.pause_started is not None) else 0.0
+        return max(0.0, now - self.started - self.paused_total - active_pause)
+
+    def _resume_from_pause(self):
+        if not self.paused:
+            return
+        now = monotonic()
+        if self.pause_started is not None:
+            self.paused_total += max(0.0, now - self.pause_started)
+        self.paused = False
+        self.pause_started = None
+        self.last_conversation = now
+        self.absent_since = None
+
+    def log_debug(self, tag, detail):
+        """Record a compact timestamped diagnostic event for DebugView."""
+        self.debug_events.append((round(monotonic() - self.session_start, 1), str(tag), str(detail)[:96]))
+
+    def debug_snapshot(self):
+        """Return a JSON-serializable snapshot of live HRI diagnostics."""
+        obs = self.observe()
+        ctx = board_context(self.game)
+        now = monotonic()
+        idle_elapsed = round(max(0.0, now - max(self.started, self.last_conversation)), 1) if self.started is not None else 0.0
+        return {
+            'status': self.status,
+            'role': self.role,
+            'mode': self.override,
+            'phase': ctx['phase'],
+            'material_diff': ctx['diff'],
+            'in_check': self.game.check,
+            'paused': self.paused,
+            'offered': self.offered,
+            'nudge_delay_s': self.nudge_delay(),
+            'nudge_declines': self.nudge_declines,
+            'idle_elapsed_s': idle_elapsed,
+            'avg_think_s': round(sum(self.think_times) / len(self.think_times), 1) if self.think_times else None,
+            'eval_cp': self.last_eval_cp,
+            'eval_swing': round(float(self.last_eval_swing), 1),
+            'provider': self.provider,
+            'live_status': self.live.status,
+            'tone': self.tone(),
+            'observation': obs,
+            'last_text_emotion': self.last_text_emotion,
+            'last_prosody': self.last_prosody,
+            'rounds': list(self.rounds[-8:]),
+            'events': list(self.debug_events),
+        }
+
+    def touch_activity(self):
+        """Record active UI interaction (board click / typing) and cancel pending idle nudges."""
+        self.last_conversation = monotonic()
+        if self.partner.note and self.partner.note.invitation:
+            self.partner.cancel()
+
     def observe(self):
         t = monotonic()
-        return self._observe_at(t, t - self.started if self.started is not None else 0)
+        return self._observe_at(t, min(90.0, self._effective_thinking(t)))
 
     def estimate(self):
         last = self.rounds[-1] if self.rounds else self.seed_rating
@@ -253,12 +323,56 @@ class Match:
             base = float(max(30.0, min(75.0, round(avg_think * 2.2))))
         affect = self.observe().get('affect_state', 'balanced')
         if affect == 'tired':
-            return float(min(95.0, round(base * 1.35)))
-        if affect in ('confused', 'focused'):
-            return float(min(90.0, round(base * 1.25)))
+            delay = float(min(95.0, round(base * 1.35)))
+        elif affect in ('confused', 'focused'):
+            delay = float(min(90.0, round(base * 1.25)))
+        elif affect == 'anxious':
+            delay = float(max(28.0, round(base * 0.85)))
+        else:
+            delay = base
+        if self.nudge_declines:
+            delay = float(min(110.0, delay + 20.0 * min(2, self.nudge_declines)))
+        return delay
+
+    def _build_idle_nudge(self, obs):
+        """Generate a context-aware idle check-in that never calls Move 0 'căng'."""
+        affect = obs.get('affect_state', 'balanced')
+        if affect == 'bored':
+            return 'Thế này hơi êm nhỉ, hay thử một câu đố cờ cho đổi gió không?', 'quiz'
+        if not self.game.turns:
+            line = (
+                'Cứ thong thả nhé, khi nào rảnh tay bạn cứ đi nước đầu tiên — '
+                'hoặc muốn mình gợi ý một nước khai cuộc thì bảo nhé?'
+            )
+            return line, 'hint'
+        if self.game.check:
+            return 'Tướng đang bị chiếu, nếu bạn cần mình gợi ý một đường đỡ thì cứ bảo nhé?', 'hint'
+        if affect == 'tired':
+            line = (
+                'Mình thấy bạn có vẻ cần nghỉ tay chút, cứ thong thả nha — '
+                'hoặc muốn mình gợi ý một nước nhẹ nhàng thì bảo mình?'
+            )
+            return line, 'hint'
+        if affect in ('focused', 'confused'):
+            line = (
+                'Bạn đang tính kỹ quá, cứ từ từ nhé; '
+                'lúc nào muốn mình gợi ý thử một hướng thì bảo mình.'
+            )
+            return line, 'hint'
         if affect == 'anxious':
-            return float(max(28.0, round(base * 0.85)))
-        return base
+            line = (
+                'Không cần vội đâu nhé, thế này vẫn còn đường xoay xở — '
+                'muốn mình gợi ý thử một nước không?'
+            )
+            return line, 'hint'
+        if affect == 'frustrated':
+            return 'Cứ thong thả nha, thế này mình gợi ý một nước mở đường cho bạn nhé?', 'hint'
+        nudges = (
+            'Cứ thong thả suy nghĩ nha, nếu cần mình gợi ý một nước thì cứ bảo.',
+            'Bạn đang cân nhắc nước tiếp theo à? Cần mình gợi ý một nước thì cứ nói nhé.',
+            'Mình gợi ý một nước nhé?',
+        )
+        return nudges[len(self.game.turns) % len(nudges)], 'hint'
 
     def tone(self):
         """Suggest delivery without asking Gemini to label a person's feelings."""
@@ -355,6 +469,7 @@ class Match:
         self.dialogue.sequence += 1
         self.feedback = ''
         self.notice(text, 'Bạn')
+        self.log_debug('HEAR', f'{action}: {text[:52]}')
         # A speaker adjustment should leave the board conversation intact,
         # including a pending choice of piece and the last suggested move.
         if action in ('sound', 'sound_status'):
@@ -388,8 +503,15 @@ class Match:
                 if self.override == 'auto':
                     self.reconsider()
             else:
+                t0 = monotonic()
                 sent = speech_sentiment_details(text)
+                ms = (monotonic() - t0) * 1000.0
                 if sent is not None:
+                    self.last_text_emotion = {**sent, 'text': text[:48], 'latency_ms': round(ms, 1)}
+                    self.log_debug(
+                        'TEXT',
+                        f'{sent.get("source", "?")} {sent["tag"]} ({sent["score"]}) {ms:.1f}ms',
+                    )
                     self.mood.add_speech(
                         sent['score'],
                         monotonic(),
@@ -426,6 +548,20 @@ class Match:
         if action == 'name':
             self.dialogue.name = value
             self.persist_profile()
+        elif action == 'pause':
+            if not self.paused:
+                self.paused = True
+                self.pause_started = monotonic()
+                self.was_paused_this_turn = True
+                self.log_debug('PAUSE', 'Người chơi tạm dừng')
+            self.partner.cancel()
+            self.report_state()
+        elif action == 'resume':
+            self._resume_from_pause()
+            self.log_debug('PAUSE', 'Tiếp tục ván cờ')
+            self.report_state()
+        elif action == 'decline_nudge':
+            self.nudge_declines = min(2, self.nudge_declines + 1)
         elif action == 'quiet':
             self.live.commentary = not value
         elif action == 'role':
@@ -434,6 +570,7 @@ class Match:
             self.hint = None
             self.dialogue.options = self.command_version(), monotonic(), value
         elif action in ('quiz', 'leave_quiz', 'solved', 'reveal'):
+            self._resume_from_pause()
             self.epoch += 1
             self.quiz = value if action == 'quiz' else None
             self.started = None
@@ -453,11 +590,13 @@ class Match:
                 self.analysis.cancel()
                 self.analysis = None
         elif action == 'move':
+            self._resume_from_pause()
             if from_live:
                 self.say(line, from_live=True)
             self.play(value, from_live=from_live)
             return True
         elif action == 'hint':
+            self._resume_from_pause()
             self.mood.add_behavior('hint', monotonic())
             self.think(hint=True)
             return True
@@ -486,6 +625,7 @@ class Match:
                 setattr(self, attr, None)
 
     def _hear_table_command(self, action, line, from_live):
+        self._resume_from_pause()
         if action == 'surrender':
             self._cancel_thinking()
             self.game.end('black', 'Bạn đầu hàng')
@@ -535,7 +675,9 @@ class Match:
             self.report = None
         else:
             if self.started is not None:
-                self.think_times.append(max(0.0, monotonic() - self.started))
+                elapsed = self._effective_thinking(monotonic())
+                if not self.was_paused_this_turn and 0.5 <= elapsed <= 90.0:
+                    self.think_times.append(elapsed)
             self.observation = self.observe()
             if move == self.reference():
                 self.assisted.add(move)
@@ -556,6 +698,11 @@ class Match:
         self.dialogue.options = self.dialogue.reference = self.quiz = self.hint = self.started = None
         self.dialogue.invitation = None
         self.offered = False
+        self.paused = False
+        self.pause_started = None
+        self.paused_total = 0.0
+        self.was_paused_this_turn = False
+        self.absent_since = None
         self.feedback = ''
         self.pending = kind, result
         self.plan = deque(steps)
@@ -611,6 +758,7 @@ class Match:
         else:
             fen, legal = self.game.fen, self.game.legal
             self.game.commit(result)
+            self.log_debug('MOVE', f'{"Đỏ" if result.red else "Đen"} {result.move} ({self.provider or "human"})')
             self.notice(
                 ('Bạn   ' if result.red else 'Mây   ')
                 + result.label
@@ -875,37 +1023,54 @@ class Match:
                 )
                 if not (recoverable and self._fallback_local_move()):
                     self.abort(str(ex))
+        now = monotonic()
         if self.game.red and self.ready and not self.quiz and self.started is None:
-            self.started = monotonic()
+            self.started = now
+        obs = self.observe()
+        presence = obs.get('presence', 'unknown')
+        if presence == 'absent':
+            if self.absent_since is None:
+                self.absent_since = now
+            if self.partner.note and self.partner.note.invitation:
+                self.partner.cancel()
+        elif presence == 'present' and self.absent_since is not None:
+            away_dur = now - self.absent_since
+            self.absent_since = None
+            if away_dur >= 25.0:
+                self.started = now
+                self.last_conversation = now
+                self.was_paused_this_turn = True
+                self.log_debug('AFK', f'Quay lại sau {away_dur:.0f}s')
+                if (
+                    self.ready
+                    and self.game.red
+                    and not self.paused
+                    and self.live.commentary
+                    and not self.live.origin
+                    and not self.live.queue
+                ):
+                    self.comment(
+                        'Chào bạn quay lại nhé! Lúc nào sẵn sàng đi tiếp cứ thong thả.',
+                        exact=True,
+                        version=self.command_version(),
+                    )
         if (
             self.game.red
             and self.ready
+            and not self.paused
             and not self.quiz
             and not self.offered
+            and presence != 'absent'
             and self.live.commentary
             and not self.live.origin
             and not self.live.queue
-            and monotonic() - max(self.started, self.last_conversation) >= self.nudge_delay()
+            and self.started is not None
+            and now - max(self.started, self.last_conversation) >= self.nudge_delay()
         ):
             self.offered = True
-            affect = self.observe().get('affect_state', 'balanced')
-            if affect == 'bored':
-                self.comment(
-                    'Thế này hơi êm nhỉ, hay thử một câu đố cờ cho đổi gió không?',
-                    invitation='quiz',
-                )
-            elif affect == 'frustrated':
-                self.comment(
-                    'Cứ thong thả nha, thế này mình gợi ý một nước mở đường cho bạn nhé?',
-                    invitation='hint',
-                )
-            else:
-                nudges = (
-                    'Thế này hơi căng nhỉ, mình gợi ý một nước nhé?',
-                    'Cứ thong thả nha, nếu cần mình gợi ý một nước thì cứ bảo.',
-                    'Mình gợi ý một nước nhé?',
-                )
-                self.comment(nudges[len(self.game.turns) % len(nudges)], invitation='hint')
+            line, inv = self._build_idle_nudge(obs)
+            self.log_debug('IDLE', f'{inv}: {line[:52]}')
+            self.comment(line, invitation=inv, version=self.command_version())
         note = self.partner.note
         if note:
             stale = note.version is not None and note.version != self.command_version()

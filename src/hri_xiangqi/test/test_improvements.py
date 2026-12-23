@@ -1246,3 +1246,170 @@ def test_comprehensive_hsemotion_blendshapes_text_negation_prosody_v3_and_10_sta
         assert key in AFFECT_STATES
     for key in ('tap_trung', 'lo_lang', 'met_moi', 'ngac_nhien'):
         assert key in LABELS
+
+
+def test_idle_opening_nudge_afk_presence_pause_and_think_time_outlier_guard():
+    # 1. Move 0 idle nudge welcomes calmly (never calls starting board "hơi căng") and accepts "Ừ".
+    m = Match(offline=True)
+    m.pool.submit = lambda fn, fen, legal, level: _immediate(list(legal))
+    try:
+        m.started = m.last_conversation = monotonic() - 60
+        m.tick()
+        assert m.partner.note is not None
+        assert 'hơi căng' not in m.partner.note.line
+        assert 'khai cuộc' in m.partner.note.line or 'thong thả' in m.partner.note.line
+        m.partner.note = replace(m.partner.note, when=monotonic() - 1)
+        m.tick()
+        m.hear('Ừ')
+        m.tick()
+        assert m.hint is not None and not m.game.turns
+    finally:
+        m.close()
+
+    # 2. Check position nudge mentions "chiếu".
+    m_chk = Match(offline=True)
+    try:
+        m_chk.game.check = True
+        m_chk.game.turns = [SimpleNamespace(move='E10E9', red=False, label='Tướng E10 → E9', steps=(object(),))]
+        m_chk.started = m_chk.last_conversation = monotonic() - 60
+        m_chk.tick()
+        assert m_chk.partner.note is not None and 'chiếu' in m_chk.partner.note.line
+    finally:
+        m_chk.close()
+
+    # 3. Active camera seeing no face ('khong_ro') sets presence='absent', does NOT label 'bored',
+    #    suppresses idle nudge while away, and welcomes back after >=25s without polluting think_times.
+    m_afk = Match(offline=True)
+    try:
+        now = monotonic()
+        for i in range(10):
+            m_afk.mood.add('khong_ro', now - (9 - i) * 0.5)
+        obs = m_afk.observe()
+        assert obs['presence'] == 'absent' and obs['affect_state'] != 'bored'
+        m_afk.started = m_afk.last_conversation = now - 60
+        m_afk.tick()
+        assert m_afk.absent_since is not None and m_afk.partner.note is None
+
+        # Also verify continuous 'mat_tap_trung' with no clear face is treated as absent, not bored.
+        m_afk.mood.samples.clear()
+        for i in range(10):
+            m_afk.mood.add('mat_tap_trung', now - (9 - i) * 0.5)
+        obs_away = m_afk.observe()
+        assert obs_away['presence'] == 'absent' and obs_away['affect_state'] != 'bored'
+
+        # Player returns after 30s -> welcome back once, mark turn paused (no think_times outlier).
+        m_afk.absent_since = now - 30.0
+        m_afk.mood.samples.clear()
+        for i in range(10):
+            m_afk.mood.add('binh_thuong', now - (9 - i) * 0.5)
+        m_afk.tick()
+        assert m_afk.absent_since is None and m_afk.was_paused_this_turn
+        assert m_afk.partner.note is not None and 'quay lại' in m_afk.partner.note.line
+        assert m_afk.partner.note.exact is True
+    finally:
+        m_afk.close()
+
+    # 4. Conversational pause/resume suspends nudges and excludes paused time from think_times.
+    for phrase in ('Đợi mình chút nhé', 'Mình bận chút', 'Tạm dừng'):
+        assert classify(phrase, Game(), spoken=True)[0] == 'pause'
+    for phrase in ('Mình quay lại rồi', 'Tiếp tục', 'Đánh tiếp đi'):
+        assert classify(phrase, Game(), spoken=True)[0] == 'resume'
+    assert classify('Chơi tiếp', Game(), spoken=True)[0] == 'leave_quiz'
+
+    m_p = Match(offline=True)
+    try:
+        m_p.started = monotonic() - 5.0
+        m_p.hear('Đợi mình chút nhé')
+        assert m_p.paused and 'tạm dừng' in m_p.status.lower()
+        m_p.pause_started = monotonic() - 120.0
+        m_p.last_conversation = monotonic() - 120.0
+        m_p.tick()
+        assert m_p.partner.note is None
+        assert m_p.observe()['thinking_seconds'] < 15
+        m_p.hear('Mình quay lại rồi')
+        assert not m_p.paused
+        m_p.play('H3E3')
+        assert not m_p.think_times  # paused turn never pollutes cadence baseline
+    finally:
+        m_p.close()
+
+    # 5. Declining a nudge widens nudge_delay; touch_activity cancels pending invitation.
+    m_d = Match(offline=True)
+    try:
+        base_delay = m_d.nudge_delay()
+        m_d.dialogue.invitation = (m_d.command_version(), monotonic(), 'hint')
+        m_d.hear('Chưa cần đâu')
+        assert m_d.nudge_declines == 1
+        assert m_d.nudge_delay() == base_delay + 20.0
+        m_d.comment('Mình gợi ý một nước nhé?', invitation='hint')
+        assert m_d.partner.note is not None
+        m_d.touch_activity()
+        assert m_d.partner.note is None
+    finally:
+        m_d.close()
+
+    # 6. Unpaused AFK outlier (>90s) is excluded from think_times.
+    m_out = Match(offline=True)
+    try:
+        m_out.started = monotonic() - 180.0
+        m_out.play('H3E3')
+        assert not m_out.think_times
+    finally:
+        m_out.close()
+
+
+def test_debug_snapshot_and_full_telemetry_fields():
+    published = []
+    m = Match(offline=True, publish=published.append)
+    try:
+        now = monotonic()
+        for i in range(12):
+            m.mood.add_visual_detail(
+                {
+                    'label': 'tap_trung',
+                    'confidence': 0.88,
+                    'valence': 0.05,
+                    'arousal': 0.15,
+                    'fatigue': 0.10,
+                    'focus': 0.78,
+                    'backend': 'ensemble',
+                },
+                now - (11 - i) * 0.5,
+            )
+        m.live.event(
+            'prosody',
+            {
+                'score': 74,
+                'tag': 'hao_hung',
+                'f0_hz': 210.5,
+                'spectral_centroid_hz': 1120.0,
+                'energy_ratio': 1.25,
+                'active_ratio': 0.72,
+                'arousal': 0.62,
+                'confidence': 0.85,
+                'calibrated': True,
+            },
+        )
+        m.hear('Lo quá, sợ mất Xe mất thôi!')
+        snap = m.debug_snapshot()
+        encoded = json.dumps(snap, ensure_ascii=False)
+        assert encoded
+        obs = snap['observation']
+        assert obs['visual_backend'] == 'ensemble'
+        assert obs['visual_fatigue'] == pytest.approx(0.10, abs=0.01)
+        assert obs['visual_focus'] == pytest.approx(0.78, abs=0.01)
+        assert obs['presence'] == 'present'
+        assert isinstance(obs['behavior_counts'], dict)
+        assert isinstance(obs['state_trail'], list)
+        assert snap['last_text_emotion'] is not None
+        assert 'latency_ms' in snap['last_text_emotion']
+        assert snap['last_text_emotion']['source'] in ('lexicon', 'onnx')
+        assert snap['last_prosody']['f0_hz'] == 210.5
+        assert snap['last_prosody']['spectral_centroid_hz'] == 1120.0
+        assert len(snap['events']) >= 2
+        assert 'nudge_delay_s' in snap and 'eval_swing' in snap
+        # Non-debug ROS state must continue omitting private telemetry.
+        assert 'player_elo' not in published[-1]['adaptation']
+        assert 'visual_backend' not in published[-1]['adaptation']
+    finally:
+        m.close()

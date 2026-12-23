@@ -26,6 +26,8 @@ ACK = {
     'reset': 'Ok, mình xếp lại bàn mới ngay nhé.',
     'clean': 'Ok, mình xếp lại bàn mới ngay nhé.',
     'hint': 'Để mình ngó qua bàn cờ tìm một nước nhé.',
+    'pause': 'Ừ, bạn cứ làm việc đi nhé, mình đợi ở đây. Lúc nào quay lại cứ đi quân hoặc bảo mình!',
+    'resume': 'Chào bạn quay lại nhé! Vẫn đang là lượt bạn đấy.',
 }
 
 _NON_NAME_WORDS = frozenset(
@@ -234,8 +236,10 @@ def interpret(match, text, *, spoken=False):
             'chua can dau',
             'khoi can',
             'khong can dau',
+            'dung giuc',
+            'de minh nghi',
         ):
-            return 'reply', None, 'Ừ, bạn cứ từ từ suy nghĩ nhé.'
+            return 'decline_nudge', None, 'Ừ, bạn cứ từ từ suy nghĩ nhé, mình không giục đâu.'
     if match.quiz:
         response = puzzle_response(match, text, action, value)
         if response:
@@ -332,4 +336,14 @@ def interpret(match, text, *, spoken=False):
             and match.positions == match.game.positions
         ):
             return 'reply', None, 'Bàn cờ đã ở thế khai cuộc rồi, bạn cầm Đỏ đi trước nhé!'
+    if action == 'pause':
+        if game.result:
+            return 'reply', None, 'Ván này đã kết thúc rồi, lúc nào rảnh muốn chơi ván mới cứ bảo mình nhé!'
+        return action, None, ACK['pause']
+    if action == 'resume':
+        if match.paused:
+            return action, None, ACK['resume']
+        if game.result:
+            return 'reply', None, 'Ván này đã kết thúc rồi. Nói “Ván mới” để bắt đầu lại nhé!'
+        return 'reply', None, 'Vẫn đang là lượt bạn đấy, bạn cứ thong thả đi quân nhé!'
     return action, value, ACK.get(action, '')
