@@ -1485,3 +1485,57 @@ def test_recalibrated_elo_no_inflation_decaying_k_and_monotonic_affect_adapt():
 
     lost = {'emotion_score': None, 'expression_hint': 'khong_ro', 'emotion_source': 'default', 'affect_state': 'balanced'}
     assert adapt(lost, rating, 'auto', t2)['applied_delta'] == 0
+
+
+def test_flexible_vietnamese_capture_moves_and_grounded_board_tactics():
+    from hri_xiangqi.coach import board_tactics
+    from hri_xiangqi.speech import ask_source, discussed
+
+    # 1. Exact screenshot scenario 1: "pháo b3 ăn mã b10" on initial board (B8 is screen!).
+    g0 = Game()
+    assert classify('pháo b3 ăn mã b10', g0) == ('move', 'B3B10')
+    assert classify('dùng pháo b3 ăn con mã ở b10', g0) == ('move', 'B3B10')
+    assert classify('ăn mã b10', g0) == ('move', 'B3B10')
+    assert classify('ăn b10', g0) == ('move', 'B3B10')
+    assert classify('pháo trái ăn mã', g0) == ('move', 'B3B10')
+    assert classify('tốt e4 tiến 1', g0) == ('move', 'E4E5')
+    assert classify('mã h1 lên g3', g0) == ('move', 'H1G3')
+    assert classify('pháo từ h3 sang e3', g0) == ('move', 'H3E3')
+
+    # Ambiguous "pháo ăn mã" (both B3B10 and H3H10 exist) -> asks which cannon, then resolves.
+    assert classify('pháo ăn mã', g0) == ('which', ('B3B10', 'H3H10'))
+    assert classify('bên trái', g0, choices=('B3B10', 'H3H10')) == ('move', 'B3B10')
+
+    # 2. Exact screenshot scenario 2: "pháo h7 ăn tốt" with cannon at H7, screen at F7, black pawn at E7.
+    g_h7 = _fen_game('4k4/9/9/4pC1C1/9/9/9/9/9/4K4 w - - 0 1')
+    assert classify('pháo h7 ăn tốt', g_h7) == ('move', 'H7E7')
+    assert classify('dùng pháo h7 ăn tốt', g_h7) == ('move', 'H7E7')
+    assert classify('h7 ăn tốt', g_h7) == ('move', 'H7E7')
+
+    # Same-source, two-destination capture disambiguation (Pháo H7 can capture pawn at E7 or H10).
+    g_two = _fen_game('4k2p1/9/7p1/4pC1C1/9/9/9/9/9/4K4 w - - 0 1')
+    assert classify('pháo h7 ăn tốt', g_two) == ('which', ('H7E7', 'H7H10'))
+    assert 'E7' in ask_source(g_two, ('H7E7', 'H7H10')) and 'H10' in ask_source(g_two, ('H7E7', 'H7H10'))
+    assert classify('E7', g_two, choices=('H7E7', 'H7H10')) == ('move', 'H7E7')
+
+    # Questions must NEVER execute as moves, and discussed() gives engine-verified ground truth.
+    assert classify('Pháo B3 ăn Mã B10 có được không?', g0)[0] == 'chat'
+    d2 = discussed(g0, 'Pháo B3 ăn Mã B10 có được không?')
+    assert 'HỢP LỆ' in d2 and 'B8' in d2
+    d1 = discussed(g_h7, 'Pháo H7 ăn được Tốt không?')
+    assert 'H7E7' in d1 and 'ngòi F7' in d1
+    d0 = discussed(g0, 'Giờ mình có ăn được quân nào không?')
+    assert 'B3B10' in d0 and 'ngòi B8' in d0
+
+    # 3. board_tactics + XiangqiLive.board() + prompt_for() carry verified captures/checks/threats <3900B.
+    tac = board_tactics(g0)
+    assert any('B3B10' in c and 'ngòi B8' in c for c in tac['captures'])
+    m = Match(audio=True)
+    try:
+        pkt = m.live.board()
+        assert 'captures' in pkt and any('B3B10' in c for c in pkt['captures'])
+        assert len(json.dumps(pkt, ensure_ascii=False).encode()) < 3900
+        prompt = m.live.prompt_for('Pháo B3 ăn Mã B10 được không?')
+        assert 'HỢP LỆ' in prompt and 'ngòi B8' in prompt
+    finally:
+        m.close()

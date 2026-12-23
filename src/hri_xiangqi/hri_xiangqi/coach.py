@@ -189,6 +189,67 @@ def board_context(game):
     return {'phase': phase, 'balance': balance, 'diff': round(diff, 1)}
 
 
+def board_tactics(game):
+    """Deterministic engine-verified captures, checks, and threats for LLM grounding (<1 ms)."""
+    if game.result or not game.red:
+        return {'captures': [], 'checks': [], 'threats': []}
+    piece_rank = {'K': 100, 'R': 9, 'C': 5, 'N': 4, 'A': 2, 'B': 2, 'P': 1}
+    cap_items = []
+    checks = []
+    for move in game.legal:
+        src, dst = squares(move)
+        mover_code = game.board.get(src, '')
+        if not mover_code:
+            continue
+        mover_name = NAMES[mover_code.upper()]
+        if dst in game.board:
+            victim_code = game.board[dst]
+            victim_name = NAMES[victim_code.upper()]
+            extra = ''
+            if mover_code == 'C':
+                pivot = screen(game, src, dst)
+                if pivot:
+                    extra = f', ngòi {pivot}'
+            label = f'{mover_name} {src} ăn {victim_name} {dst} ({move}{extra})'
+            cap_items.append((piece_rank.get(victim_code.upper(), 0), label))
+        if len(checks) < 4 and rules.gives_check(VARIANT, game.fen, [move.lower()]):
+            checks.append(f'{mover_name} {src} sang {dst} chiếu ({move})')
+    cap_items.sort(key=lambda item: -item[0])
+    captures = [label for _, label in cap_items[:8]]
+
+    threats = []
+    if not game.check:
+        parts = game.fen.split()
+        if len(parts) >= 2:
+            parts[1] = 'b'
+            black_fen = ' '.join(parts)
+            try:
+                black_legal = rules.legal_moves(VARIANT, black_fen, [])
+            except (ValueError, RuntimeError):
+                black_legal = ()
+            threat_items = []
+            seen_targets = set()
+            for raw_move in black_legal:
+                move = raw_move.upper()
+                src, dst = squares(move)
+                target_code = game.board.get(dst, '')
+                attacker_code = game.board.get(src, '')
+                if not target_code or not target_code.isupper() or not attacker_code:
+                    continue
+                val = piece_rank.get(target_code, 0)
+                if val < 4 and not (target_code == 'P' and int(dst[1:]) >= 6):
+                    continue
+                if dst in seen_targets:
+                    continue
+                seen_targets.add(dst)
+                threat_items.append(
+                    (val, f'{NAMES[target_code]} {dst} bị {NAMES[attacker_code.upper()]} {src} dọa ăn')
+                )
+            threat_items.sort(key=lambda item: -item[0])
+            threats = [label for _, label in threat_items[:4]]
+    return {'captures': captures, 'checks': checks, 'threats': threats}
+
+
 def reaction(game):
     """React to confirmed events sparingly, with varied natural Vietnamese phrasing."""
     turn = game.turns[-1]

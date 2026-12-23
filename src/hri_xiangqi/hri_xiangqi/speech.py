@@ -18,7 +18,15 @@ from hri_live_voice.player import (
 )
 from hri_ur3e_sim.layout import NAMES
 
-from .coach import board_context, reason, recall, story_summary
+from .coach import (
+    board_context,
+    board_tactics,
+    explain_illegal,
+    reason,
+    recall,
+    screen,
+    story_summary,
+)
 from .game import CELL, PAIR, squares
 
 PIECES = dict(zip(['xe', 'ma', 'tuong', 'si', 'voi', 'phao', 'tot', 'chot', 'soai'], 'RHKAECPPK'))
@@ -67,15 +75,63 @@ def coordinates(text):
 
 
 def discussed(game, text):
-    cells = coordinates(text)
-    if not game.red or len(cells) != 2:
+    if not game.red or game.result:
         return ''
-    move = ''.join(cells)
-    if move not in game.legal:
-        return f'{move} chưa hợp lệ cho Đỏ.'
-    if move in ('H3E3', 'B3E3') and not game.turns:
-        return f'Pháo {cells[0]} sang E3 là Pháo đầu. Pháo vào trung lộ, cùng cột với Tướng đen.'
-    return game.plan(move).label.replace('→', 'sang') + '. ' + reason(game, move)
+    cells = coordinates(text)
+    if len(cells) == 2:
+        move = ''.join(cells)
+        if move not in game.legal:
+            return f'KHÔNG HỢP LỆ ({move}): ' + explain_illegal(game, move)
+        if move in ('H3E3', 'B3E3') and not game.turns:
+            return f'HỢP LỆ ({move}): Pháo {cells[0]} sang E3 là Pháo đầu. Pháo vào trung lộ, cùng cột với Tướng đen.'
+        return f'HỢP LỆ ({move}): ' + game.plan(move).label.replace('→', 'sang') + '. ' + reason(game, move)
+    if len(cells) == 1:
+        cell = cells[0]
+        piece = game.board.get(cell)
+        if not piece:
+            return f'Ô {cell} hiện đang trống.'
+        if piece.islower():
+            attackers = []
+            for move in game.legal:
+                src, dst = squares(move)
+                if dst == cell:
+                    src_p = game.board[src]
+                    pivot = f', ngòi {screen(game, src, dst)}' if src_p == 'C' and screen(game, src, dst) else ''
+                    attackers.append(f'{NAMES[src_p]} {src} ({move}{pivot})')
+            base = f'Ô {cell} là {NAMES[piece.upper()]} Đen của Mây.'
+            if attackers:
+                return base + ' Đỏ có nước ăn HỢP LỆ: ' + ', '.join(attackers[:4]) + '.'
+            return base + ' Hiện Đỏ chưa có nước hợp lệ nào ăn được ô này.'
+        caps, quiets = [], []
+        for move in game.legal:
+            src, dst = squares(move)
+            if src != cell:
+                continue
+            if dst in game.board:
+                pivot = f', ngòi {screen(game, src, dst)}' if piece == 'C' and screen(game, src, dst) else ''
+                caps.append(f'ăn {NAMES[game.board[dst].upper()]} {dst} ({move}{pivot})')
+            else:
+                quiets.append(dst)
+        parts = [f'Ô {cell} là {NAMES[piece]} Đỏ.']
+        if caps:
+            parts.append('Nước ăn quân HỢP LỆ: ' + ', '.join(caps[:4]) + '.')
+        if quiets:
+            parts.append('Các ô đi hợp lệ khác: ' + ', '.join(quiets[:6]) + '.')
+        elif not caps:
+            parts.append('Quân này hiện chưa có nước đi hợp lệ nào.')
+        return ' '.join(parts)
+    plain = normalize(text)
+    if re.search(r'\b(?:an|bat|chieu|doa|nguy hiem)\b', plain):
+        tac = board_tactics(game)
+        parts = []
+        if tac['captures']:
+            parts.append('Nước ăn quân HỢP LỆ của Đỏ: ' + '; '.join(tac['captures'][:4]) + '.')
+        else:
+            parts.append('Hiện Đỏ chưa có nước ăn quân nào.')
+        if tac['threats']:
+            parts.append('Quân Đỏ đang bị dọa: ' + '; '.join(tac['threats'][:2]) + '.')
+        return ' '.join(parts)
+    return ''
 
 
 def requested_piece(word, text):
@@ -104,21 +160,40 @@ def choice(choices):
 
 
 def choose_source(choices, raw):
-    """Resolve a short second turn only against the offered legal sources."""
-    side = re.fullmatch(r'(?:(?:di|con|quan|ben|o|chon|lay|cai) )*(trai|phai)', raw)
-    if side and len(choices) == 2 and choices[0][0] != choices[1][0]:
-        return 'move', choices[side[1] == 'phai']
-    cell = re.fullmatch(rf'(?:(?:con|quan|o|chon|lay) )*({CELL})', text_form(raw))
-    if cell and any(squares(m)[0] == cell[1] for m in choices):
-        return choice([m for m in choices if squares(m)[0] == cell[1]])
+    """Resolve a short second turn against offered legal sources or destinations."""
+    sources = [squares(m)[0] for m in choices]
+    dests = [squares(m)[1] for m in choices]
+    same_source = len(set(sources)) == 1
+    side = re.fullmatch(r'(?:(?:di|con|quan|ben|o|chon|lay|cai|an) )*(trai|phai)', raw)
+    if side and len(choices) == 2:
+        keys = dests if same_source else sources
+        if keys[0][0] != keys[1][0]:
+            ordered = sorted(choices, key=lambda m: squares(m)[1][0] if same_source else squares(m)[0][0])
+            return 'move', ordered[side[1] == 'phai']
+    cell = re.fullmatch(rf'(?:(?:con|quan|o|chon|lay|an|sang|toi|den) )*({CELL})', text_form(raw))
+    if cell:
+        if same_source and any(squares(m)[1] == cell[1] for m in choices):
+            return choice([m for m in choices if squares(m)[1] == cell[1]])
+        if any(squares(m)[0] == cell[1] for m in choices):
+            return choice([m for m in choices if squares(m)[0] == cell[1]])
 
 
 def ask_source(game, choices):
-    cells = [squares(m)[0] for m in choices]
-    kind = NAMES[game.board[cells[0]]]
-    if len(cells) == 2 and cells[0][0] != cells[1][0]:
-        return f'Bạn chọn {kind} bên trái ở {cells[0]} hay bên phải ở {cells[1]}?'
-    return f'Bạn chọn {kind} ở ô nào, ' + ' hay '.join(cells) + '?'
+    sources = [squares(m)[0] for m in choices]
+    dests = [squares(m)[1] for m in choices]
+    if len(set(sources)) == 1:
+        src = sources[0]
+        kind = NAMES[game.board[src]]
+        verb = 'ăn quân ở' if all(d in game.board for d in dests) else 'đi tới'
+        return f'Bạn muốn {kind} {src} {verb} ô nào, ' + ' hay '.join(dests) + '?'
+    kinds = {game.board[c] for c in sources}
+    if len(kinds) == 1:
+        kind = NAMES[game.board[sources[0]]]
+        if len(sources) == 2 and sources[0][0] != sources[1][0]:
+            return f'Bạn chọn {kind} bên trái ở {sources[0]} hay bên phải ở {sources[1]}?'
+        return f'Bạn chọn {kind} ở ô nào, ' + ' hay '.join(sources) + '?'
+    opts = [f'{NAMES[game.board[c]]} ở {c}' for c in sources]
+    return 'Bạn muốn đi ' + ' hay '.join(opts) + '?'
 
 
 def sound_request(raw):
@@ -470,7 +545,8 @@ def classify(text, game, *, spoken=False, choices=()):
         return 'reference', None
     if raw in ('thoi', 'thoi bo di', 'bo lenh', 'khoan', 'khoan da', 'huy'):
         return 'cancel', None
-    if DISCUSSION.search(plain):
+    discussion_text = normalize(re.sub(r'\bdùng\b', 'su_dung', text, flags=re.IGNORECASE))
+    if DISCUSSION.search(discussion_text):
         return 'chat', text
     if choices:
         selected = choose_source(choices, raw)
@@ -506,7 +582,11 @@ def classify(text, game, *, spoken=False, choices=()):
         return 'reset', None
     if raw in ACTIONS:
         return ACTIONS[raw], None
-    raw = re.sub(r'^(?:(?:di chuyen|di|dua|chuyen|danh|dat|chon|cho|quan|con|nuoc) )+', '', raw)
+    raw = re.sub(
+        r'^(?:(?:minh|toi|to|em|hay|cu|di chuyen|di|dua|chuyen|danh|dat|chon|cho|day|nhay|keo|quan|con|nuoc) )+',
+        '',
+        raw,
+    )
     has_accents = any(ord(ch) > 127 for ch in text)
     if has_accents and re.search(
         r'\b(?:xe|mã|ma|pháo|phao|tốt|tot|chốt|chot|tượng|tướng|tuong|voi|sĩ|si)\s+sau\b',
@@ -561,9 +641,124 @@ def classify(text, game, *, spoken=False, choices=()):
         return 'clarify', None
     # Normalize the phrase before the spoken digit "tám" consumes "tâm".
     cmd = text_form(raw.replace('trung tam', 'giua'))
-    # Commands with a named piece and a destination, but no explicit source.
+    # Natural Vietnamese capture commands:
+    # 1) "pháo b3 ăn mã b10", "dùng pháo b3 ăn con mã ở b10", "b3 ăn mã b10"
+    cap_full = re.fullmatch(
+        rf'(?:(?:dung|lay) )?(?:(\w+)(?: (?:ben )?(trai|phai))? )?(?:(?:tu|o) )?({CELL}) '
+        rf'(?:an|bat|lay|diet|xoi)(?: (?:con|quan))? (\w+)(?: (?:den|cua may|cua ban))?(?: (?:o|tai))? ({CELL})',
+        cmd,
+    )
+    if cap_full:
+        src_word, _side, src_cell, dst_word, dst_cell = cap_full.groups()
+        if src_word and src_word not in PIECES:
+            return 'chat', text
+        if dst_word not in PIECES and dst_word not in ('o', 'con', 'quan'):
+            return 'chat', text
+        if src_word:
+            allowed_src = {
+                k.translate(str.maketrans('HE', 'NB'))
+                for k in requested_pieces(src_word, text, spoken=spoken)
+            }
+            if game.board.get(src_cell, '').upper() not in allowed_src:
+                return 'move', None
+        if dst_word in PIECES:
+            allowed_dst = {
+                k.translate(str.maketrans('HE', 'NB'))
+                for k in requested_pieces(dst_word, text, spoken=spoken)
+            }
+            if game.board.get(dst_cell, '').upper() not in allowed_dst:
+                return 'move', None
+        return 'move', src_cell + dst_cell
+    # 2) "pháo h7 ăn tốt", "dùng pháo h7 ăn tốt", "pháo ăn mã", "pháo trái ăn mã", "h7 ăn tốt"
+    cap_by_victim = re.fullmatch(
+        rf'(?:(?:dung|lay) )?(?:(?:(?:tu|o) )?({CELL})|(\w+)(?: (?:ben )?(trai|phai))?(?: (?:tu|o)? ?({CELL}))?) '
+        rf'(?:an|bat|lay|diet|xoi)(?: (?:con|quan))? (\w+)(?: (?:den|cua may|cua ban))?',
+        cmd,
+    )
+    if cap_by_victim:
+        src_cell_a, src_word, side, src_cell_b, victim_word = cap_by_victim.groups()
+        src_cell = src_cell_a or src_cell_b
+        if (not src_word or src_word in PIECES) and victim_word in PIECES:
+            src_kinds = (
+                {k.translate(str.maketrans('HE', 'NB')) for k in requested_pieces(src_word, text, spoken=spoken)}
+                if src_word
+                else None
+            )
+            victim_kinds = {
+                k.translate(str.maketrans('HE', 'NB'))
+                for k in requested_pieces(victim_word, text, spoken=spoken)
+            }
+            matches = []
+            for move in game.legal:
+                s, d = squares(move)
+                if src_cell and s != src_cell:
+                    continue
+                if side and not (s[0] < 'E' if side == 'trai' else s[0] > 'E'):
+                    continue
+                if src_kinds and game.board.get(s, '') not in src_kinds:
+                    continue
+                target_piece = game.board.get(d, '')
+                if target_piece and target_piece.islower() and target_piece.upper() in victim_kinds:
+                    matches.append(move)
+            if matches:
+                return choice(matches)
+            # If source cell is specified and a matching enemy piece exists on board,
+            # pass a concrete illegal pair so explain_illegal() gives exact rule feedback.
+            if src_cell and game.board.get(src_cell, '').isupper():
+                enemies = [
+                    c for c, p in game.board.items() if p.islower() and p.upper() in victim_kinds
+                ]
+                same_line = [c for c in enemies if c[0] == src_cell[0] or c[1:] == src_cell[1:]]
+                if len(same_line) == 1:
+                    return 'move', src_cell + same_line[0]
+                if len(enemies) == 1:
+                    return 'move', src_cell + enemies[0]
+            return 'move', None
+    # 3) "ăn mã b10", "bắt tốt ở e7", "ăn con ở b10", "ăn b10", "lấy xe a10"
+    cap_target = re.fullmatch(
+        rf'(?:an|bat|lay|diet|xoi)(?: (?:con|quan))?(?: (\w+))?(?: (?:den|cua may|cua ban))?(?: (?:o|tai))? ({CELL})',
+        cmd,
+    )
+    if cap_target:
+        victim_word, dst_cell = cap_target.groups()
+        if victim_word and victim_word not in PIECES and victim_word not in ('o', 'tai'):
+            return 'chat', text
+        if victim_word in PIECES:
+            victim_kinds = {
+                k.translate(str.maketrans('HE', 'NB'))
+                for k in requested_pieces(victim_word, text, spoken=spoken)
+            }
+            if game.board.get(dst_cell, '').upper() not in victim_kinds:
+                return 'move', None
+        matches = [m for m in game.legal if squares(m)[1] == dst_cell]
+        if matches:
+            return choice(matches)
+        return 'move', None
+    # 4) Cell + direction + steps: "tốt e4 tiến 1", "xe a1 lên 2", "tướng e2 lùi 1"
+    step_move = re.fullmatch(
+        rf'(?:(\w+) )?(?:(?:o|tu) )?({CELL}) (tien|tan|len|thoai|lui|xuong) ?([1-9])',
+        cmd,
+    )
+    if step_move:
+        src_word, src_cell, direction, count = step_move.groups()
+        if not src_word or src_word in PIECES:
+            if src_word:
+                allowed = {
+                    k.translate(str.maketrans('HE', 'NB'))
+                    for k in requested_pieces(src_word, text, spoken=spoken)
+                }
+                if game.board.get(src_cell, '').upper() not in allowed:
+                    return 'move', None
+            delta = int(count) if direction in ('tien', 'tan', 'len') else -int(count)
+            r2 = int(src_cell[1:]) + delta
+            if 1 <= r2 <= 10:
+                return 'move', f'{src_cell}{src_cell[0]}{r2}'
+            return 'move', None
+    # Commands with a named piece and a destination, with optional source/side.
     target = re.fullmatch(
-        rf'(\w+)(?: (?:ben )?(trai|phai)| (?:o )?({CELL}))? (?:sang|den|toi|qua|vao|ra|len) (?:o )?({CELL}|giua)',
+        rf'(?:(?:dung|lay) )?(\w+)(?: (?:ben )?(trai|phai)| (?:(?:o|tu) )?({CELL}))? '
+        rf'(?:sang|den|toi|qua|vao|ra|len|xuong|lui|ve|tien|thoai|binh|an|bat) '
+        rf'(?:(?:o|tai) )?({CELL}|giua)',
         cmd,
     )
     if target and target[1] in PIECES:
@@ -741,6 +936,13 @@ class XiangqiLive(LiveSession):
             detail = discussed(match.game, text)
             if detail:
                 facts.append('Đang bàn, chưa đi. ' + detail)
+            tac = board_tactics(match.game)
+            if tac['captures']:
+                facts.append('Nước ăn quân HỢP LỆ của Đỏ: ' + '; '.join(tac['captures'][:4]))
+            if tac['checks']:
+                facts.append('Nước chiếu HỢP LỆ của Đỏ: ' + '; '.join(tac['checks'][:2]))
+            if tac['threats']:
+                facts.append('Quân Đỏ đang bị dọa: ' + '; '.join(tac['threats'][:2]))
         if match.game.turns:
             last_turn = match.game.turns[-1]
             actor_label = 'Người chơi (Đỏ)' if last_turn.red else 'Mây (Đen)'
@@ -843,6 +1045,14 @@ class XiangqiLive(LiveSession):
         data['tone'] = match.tone()
         data['speaker_on'] = self.sound
         data['legal_moves'] = game.legal if match.ready and game.red and not match.quiz else []
+        if match.ready and game.red and not match.quiz:
+            tac = board_tactics(game)
+            if tac['captures']:
+                data['captures'] = tac['captures']
+            if tac['checks']:
+                data['checks'] = tac['checks']
+            if tac['threats']:
+                data['threats'] = tac['threats']
         if match.dialogue.name:
             data['player_name'] = match.dialogue.name
         if match.quiz:
