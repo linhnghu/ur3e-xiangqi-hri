@@ -9,6 +9,7 @@ from pathlib import Path
 from hri_live_voice.player import ExpressionWindow, normalize
 
 MIN_ELO, INITIAL_ELO, MAX_ELO = 600, 1200, 2600
+MAX_STEP_DELTA = 120
 WINDOW = 15
 LABELS = ('vui', 'binh_thuong', 'buon')
 VISUAL_LABELS = (
@@ -752,9 +753,10 @@ class MoodWindow(ExpressionWindow):
 
 
 def challenge(scores):
-    """Internal item difficulty from the fraction of moves within 60 cp of best."""
+    """Internal item difficulty calibrated for Xiangqi branching (~28% good moves = 1200)."""
     good = sum(scores[0][1] - value <= 60 for _, value in scores)
-    return clamp(round(1200 + 400 * log10((len(scores) - good + 1) / (good + 1))), 850, 1950)
+    ratio = (len(scores) - good + 1) / (good + 1)
+    return clamp(round(1200 + 360 * log10(ratio / 2.5)), 850, 1950)
 
 
 def expected(elo, difficulty):
@@ -762,9 +764,20 @@ def expected(elo, difficulty):
 
 
 def quality(loss):
-    # Ignore tiny engine disagreements. Past 240 cp a blunder must never
-    # increase the rating, even if very few moves were good.
-    return clamp((240 - loss) / 230, 0, 1) ** 2
+    # Ignore tiny engine disagreements (<=10 cp). Past 200 cp a blunder yields 0.0;
+    # losing a full pawn (100 cp) yields ~0.28 so it decreases Elo at 1200.
+    return clamp((200 - loss) / 190, 0, 1) ** 2
+
+
+def k_factor(rated_moves):
+    """Experience-decayed K-factor so long-lived player profiles stabilize cleanly."""
+    if rated_moves < 6:
+        return 160
+    if rated_moves < 20:
+        return 90
+    if rated_moves < 50:
+        return 54
+    return 32
 
 
 def grade(previous, move, scores, skip=''):
@@ -796,8 +809,8 @@ def grade(previous, move, scores, skip=''):
     loss = 0 if table[move] > 90000 else best - table[move]
     difficulty = challenge(scores)
     actual, predicted = quality(loss), expected(before, difficulty)
-    k = 200 if count < 5 else 120
-    after = clamp(before + clamp(round(k * (actual - predicted)), -120, 120))
+    k = k_factor(count)
+    after = clamp(before + clamp(round(k * (actual - predicted)), -100, 100))
     result.update(
         player_elo=after,
         rated_moves=count + 1,
@@ -820,20 +833,21 @@ def adapt(observation, rating, override, previous=None):
     affect = observation.get('affect_state', 'balanced')
     delta = 0
     if hint == 'vui':
-        delta = 6 * (score - 60)
+        delta = 4 * (score - 60)
     elif hint == 'buon':
-        delta = -9 * (40 - score)
+        delta = -6 * (40 - score)
     if override == 'auto' and source != 'default':
         if affect in ('confused', 'focused', 'surprised'):
             delta = 0
-        elif affect == 'anxious' and delta == 0:
-            delta = -80
-        elif affect == 'excited' and delta >= 0:
-            delta = max(delta, 80)
-        elif affect == 'bored' and delta == 0:
-            delta = 100
-        elif affect == 'tired' and score is not None and score < 45 and delta > -120:
-            delta = -120
+        elif affect == 'bored':
+            # Boredom/too-easy must always raise challenge, even when sentiment score < 40.
+            delta = max(100, delta)
+        elif affect == 'excited':
+            delta = min(160, max(80, delta))
+        elif affect == 'anxious':
+            delta = min(-80, delta)
+        elif affect == 'tired' and (score is None or score < 55):
+            delta = min(-120, delta)
     auto_level = 'easy' if delta < 0 else 'hard' if delta > 0 else 'normal'
     target = clamp(player + delta)
     applied, level = target, auto_level
@@ -846,15 +860,15 @@ def adapt(observation, rating, override, previous=None):
             target = {'easy': clamp(min(player - 350, 900)), 'normal': player, 'hard': MAX_ELO}[override]
             level = override
         applied = target
-    elif source in SMOOTHED_SOURCES and delta:
-        # Smooth only the emotional adjustment. A change in sign or a lost
-        # signal must not carry a handicap over from the opposite mood.
+    elif source in SMOOTHED_SOURCES:
+        # Smooth emotional adjustments including calm return toward balanced.
+        # A change in sign or a lost signal ('default') never carries wrong-sign handicap.
         last = 0
         if previous and previous['level_source'] in SMOOTHED_SOURCES:
             last = previous['opponent_elo'] - previous['player_elo']
         if last * delta < 0:
             last = 0
-        applied = clamp(player + clamp(delta, last - 180, last + 180))
+        applied = clamp(player + clamp(delta, last - MAX_STEP_DELTA, last + MAX_STEP_DELTA))
     return dict(
         **observation,
         player_elo=player,

@@ -379,4 +379,4 @@ def rank_moves(fen, legal, level, *, history=None):
     """Retain named presets for callers asking for a hint or a standalone search."""
     elo = {'hard': MAX_ELO, 'normal': 1200, 'easy': 800}.get(level, level)
     scores = evaluate(fen, legal, elo, history=history)
-    return candidates(scores, elo, variation=triangular(-200, 200, 0))
+    return candidates(scores, elo, variation=triangular(-120, 120, 0))

@@ -311,7 +311,7 @@ def move_event_fact(game, grade_entry=None):
     if turn.red and grade_entry and not grade_entry.get('excluded'):
         loss_cp = grade_entry.get('loss_cp')
         challenge_elo = grade_entry.get('challenge_elo') or 0
-        if loss_cp is not None and loss_cp <= 10 and challenge_elo >= 1450:
+        if loss_cp is not None and loss_cp <= 10 and challenge_elo >= 1350:
             desc += ' (nước đi rất sắc và chính xác)'
         elif grade_entry.get('mate_swing') or (loss_cp is not None and loss_cp >= 220):
             desc += ' (nước đi hơi mạo hiểm, để lộ sơ hở)'
@@ -346,7 +346,7 @@ def player_appraisal(game, grade_entry, mood_hint, role='friend'):
         return None
     loss_cp = grade_entry.get('loss_cp')
     challenge_elo = grade_entry.get('challenge_elo') or 0
-    if loss_cp is not None and loss_cp <= 10 and challenge_elo >= 1450:
+    if loss_cp is not None and loss_cp <= 10 and challenge_elo >= 1350:
         if role == 'coach':
             return f'Nước {kind} {src} sang {dst} rất chuẩn đấy, giữ được thế chủ động!'
         return f'Nước {kind} ở {dst} sắc thật, bạn nhìn ra điểm hay quá.'

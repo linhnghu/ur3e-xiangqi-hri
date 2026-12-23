@@ -26,7 +26,7 @@ flowchart LR
 
     subgraph A["2. Hợp nhất & Thích ứng Flow"]
         FUSE["MoodWindow (2D VA)\nTrọng số động × độ tin cậy\n10 trạng thái HRI"]
-        ADAPT["adapt() & Match\nElo mục tiêu ±180/lượt\nGiọng điệu, Pause & lời mời"]
+        ADAPT["adapt() & Match\nElo mục tiêu ±120/lượt\nGiọng điệu, Pause & lời mời"]
     end
 
     subgraph D["3. Hội thoại & Vai trò xã hội"]
@@ -110,14 +110,14 @@ flowchart LR
 | Trạng thái (`affect_state`) | Độ khó Mây (`opponent_elo`) | Giọng điệu (`Match.tone()`) | Nhịp chủ động (`nudge_delay()` / lời mời) |
 |---|---|---|---|
 | `excited` (Phấn khích) | Tăng nhẹ tối thiểu `+80` khi `delta ≥ 0` | Vui vẻ hào hứng, ăn mừng nhịp kịch tính | Giữ nhịp tự nhiên |
-| `flow` (Hào hứng / Flow) | Tăng mượt theo điểm cảm xúc (giới hạn `±180`/lượt) | Vui vẻ, thân thiện, có thể đùa nhẹ duyên dáng | Giữ nhịp tự nhiên theo `think_times` |
+| `flow` (Hào hứng / Flow) | Tăng mượt theo điểm cảm xúc (tối đa `+160`, giới hạn `±120`/lượt) | Vui vẻ, thân thiện, có thể đùa nhẹ duyên dáng | Giữ nhịp tự nhiên theo `think_times` |
 | `surprised` (Bất ngờ) | Giữ nguyên (`delta = 0`) | Sôi nổi, thích thú hưởng ứng pha bất ngờ | Giữ nhịp tự nhiên |
 | `focused` (Tập trung sâu) | Giữ nguyên (`delta = 0`) | Thật gọn và yên tĩnh để người chơi tính nước | Giãn lịch nhắc (`×1,25`, tối đa `90 s`) |
 | `confused` (Bối rối tích cực) | Giữ nguyên (`delta = 0`, tránh vội hạ Elo) | Điềm tĩnh, gợi mở, không vội lộ lời giải | Giãn lịch nhắc (`×1,25`, tối đa `90 s`) |
-| `anxious` (Lo lắng) | Nới nhẹ `-80` nếu `delta = 0` | Nhẹ nhàng, trấn an, nhắc cứ thong thả | Rút ngắn nhẹ (`×0,85`, tối thiểu `28 s`) |
-| `frustrated` (Căng thẳng) | Giảm mượt để giảm áp lực (giới hạn `±180`/lượt) | Ấm áp, kiên nhẫn, động viên, tránh chọc ghẹo | Nhẹ nhàng mời **gợi ý** (`hint`) mở đường |
-| `bored` (Chán / Êm) | Khi điểm trung tính, đẩy nhẹ `+100` Elo | Hoạt bát, hóm hỉnh, khơi gợi kịch tính | Chủ động rủ chơi **câu đố cờ** (`quiz`) |
-| `tired` (Mệt mỏi) | Nới tối thiểu `-120` Elo khi điểm `< 45` | Êm dịu, ngắn gọn, không giục | Giãn thời gian chờ nhắc (`×1,35`, tối đa `95 s`) |
+| `anxious` (Lo lắng) | Nới ít nhất `-80` (đơn điệu theo điểm cảm xúc) | Nhẹ nhàng, trấn an, nhắc cứ thong thả | Rút ngắn nhẹ (`×0,85`, tối thiểu `28 s`) |
+| `frustrated` (Căng thẳng) | Giảm mượt để giảm áp lực (tối đa `-240`, giới hạn `±120`/lượt) | Ấm áp, kiên nhẫn, động viên, tránh chọc ghẹo | Nhẹ nhàng mời **gợi ý** (`hint`) mở đường |
+| `bored` (Chán / Êm) | Luôn đẩy tối thiểu `+100` Elo để tăng kịch tính | Hoạt bát, hóm hỉnh, khơi gợi kịch tính | Chủ động rủ chơi **câu đố cờ** (`quiz`) |
+| `tired` (Mệt mỏi) | Nới tối thiểu `-120` Elo (cả khi phát hiện mệt qua camera) | Êm dịu, ngắn gọn, không giục | Giãn thời gian chờ nhắc (`×1,35`, tối đa `95 s`) |
 | `balanced` (Cân bằng) | Bám sát ước lượng Elo nội bộ của người chơi | Tự nhiên, gần gũi theo vai trò đã chọn | Hỏi gợi ý tối đa 1 lần mỗi lượt (tùy ngữ cảnh) |
 
 ### Kết quả đo kiểm thực nghiệm trên dữ liệu công khai

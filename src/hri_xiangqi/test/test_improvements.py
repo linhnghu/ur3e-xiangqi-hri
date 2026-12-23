@@ -1413,3 +1413,75 @@ def test_debug_snapshot_and_full_telemetry_fields():
         assert 'visual_backend' not in published[-1]['adaptation']
     finally:
         m.close()
+
+
+def test_recalibrated_elo_no_inflation_decaying_k_and_monotonic_affect_adapt():
+    from hri_xiangqi.adaptation import (
+        MoodWindow,
+        adapt,
+        grade,
+        k_factor,
+        speech_sentiment_details,
+    )
+
+    # 1. Experience-decayed K-factor stabilizes long-term profiles.
+    assert k_factor(0) == 160 and k_factor(10) == 90 and k_factor(30) == 54 and k_factor(60) == 32
+
+    # 2. Losing a full pawn (100 cp) at 1200 decreases Elo (no pawn-loss inflation),
+    #    and beginner blunders (~180 cp avg over 30 moves) settle well below 1000.
+    mid = [(f'g{i}', 100) for i in range(8)] + [('pawn_loss', 0)] + [(f'b{i}', -120) for i in range(26)]
+    r_pawn = grade({'player_elo': 1200, 'rated_moves': 10}, 'pawn_loss', mid)
+    assert r_pawn['rating_change'] < 0
+
+    beg = None
+    for idx in range(30):
+        good_n = (12, 8, 5, 3, 2)[idx % 5]
+        s = [(f'g{i}', 100) for i in range(good_n)] + [('play', -80)] + [(f'b{i}', -120) for i in range(32 - good_n)]
+        s.sort(key=lambda item: -item[1])
+        beg = grade(beg, 'play', s)
+    assert beg['player_elo'] < 950
+
+    # 3. Critical bored fix: "Ván này dễ quá, chán quá!" (score=32, hint='buon') MUST raise Elo (+100).
+    w_b = MoodWindow()
+    sent = speech_sentiment_details('Ván này dễ quá, chán quá!', use_onnx=False)
+    w_b.add_speech(sent['score'], 49, sent['tag'])
+    obs_b = w_b.observe(50, 5)
+    assert obs_b['affect_state'] == 'bored'
+    assert adapt(obs_b, {'player_elo': 1200, 'rated_moves': 5}, 'auto')['emotion_delta'] == 100
+
+    # 4. Monotonic anxious easing across score 41 -> 39 -> 20 (no inverted jump).
+    deltas = []
+    for sc in (41, 39, 20):
+        obs_a = {
+            'emotion_score': sc,
+            'expression_hint': 'binh_thuong' if sc >= 40 else 'buon',
+            'emotion_source': 'speech',
+            'affect_state': 'anxious',
+        }
+        deltas.append(adapt(obs_a, {'player_elo': 1200, 'rated_moves': 5}, 'auto')['emotion_delta'])
+    assert deltas == [-80, -80, -120]
+
+    # 5. Visual PERCLOS tired eases even when resting face score is neutral (~48).
+    obs_tired_cam = {
+        'emotion_score': 48,
+        'expression_hint': 'binh_thuong',
+        'emotion_source': 'camera',
+        'affect_state': 'tired',
+    }
+    assert adapt(obs_tired_cam, {'player_elo': 1200, 'rated_moves': 5}, 'auto')['emotion_delta'] == -120
+
+    # 6. Smooth return from frustrated (-240) to balanced (0) steps via -120 -> 0,
+    #    while lost signal ('default') returns immediately to 0.
+    rating = {'player_elo': 1200, 'rated_moves': 10}
+    frust = {'emotion_score': 0, 'expression_hint': 'buon', 'emotion_source': 'multimodal', 'affect_state': 'frustrated'}
+    t1 = adapt(frust, rating, 'auto')
+    t2 = adapt(frust, rating, 'auto', t1)
+    assert t1['applied_delta'] == -120 and t2['applied_delta'] == -240
+
+    bal = {'emotion_score': 50, 'expression_hint': 'binh_thuong', 'emotion_source': 'multimodal', 'affect_state': 'balanced'}
+    rec1 = adapt(bal, rating, 'auto', t2)
+    rec2 = adapt(bal, rating, 'auto', rec1)
+    assert rec1['applied_delta'] == -120 and rec2['applied_delta'] == 0
+
+    lost = {'emotion_score': None, 'expression_hint': 'khong_ro', 'emotion_source': 'default', 'affect_state': 'balanced'}
+    assert adapt(lost, rating, 'auto', t2)['applied_delta'] == 0

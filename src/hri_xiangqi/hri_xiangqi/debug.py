@@ -6,7 +6,7 @@ import tkinter as tk
 from pathlib import Path
 from time import monotonic, strftime
 
-from .adaptation import INITIAL_ELO
+from .adaptation import INITIAL_ELO, MAX_STEP_DELTA
 from .coach import board_context
 from .view import CREAM, DARK, FONT, GOLD, INK, JADE, LIGHT, LINE, MUTED, PAPER, SEA
 
@@ -398,7 +398,7 @@ class DebugView:
             else:
                 change = f'{row["target_elo"]}   ·   Áp dụng {row["applied_delta"]:+d} Elo'
                 if row['target_elo'] != row['opponent_elo']:
-                    change += '   ·   Giới hạn ±180'
+                    change += f'   ·   Giới hạn ±{MAX_STEP_DELTA}'
             t(22, 769, 'Mục tiêu Mây    ' + change, 9, JADE, bold=True)
             source = SOURCES.get(row['emotion_source'], 'Không đủ mẫu')
             if row['slow_adjustment']:

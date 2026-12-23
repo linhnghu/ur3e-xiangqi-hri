@@ -69,7 +69,7 @@ def test_explicit_report_priority_expiry_and_fresh_camera():
     labels = ['vui'] * 20
     data = observe(labels, report=('buon', 51))
     assert data['emotion_score'] == 0 and data['emotion_source'] == 'player'
-    assert adapt(data, None, 'auto')['opponent_elo'] == 840
+    assert adapt(data, None, 'auto')['opponent_elo'] == 960
     assert observe(labels, now=51, report=('buon', 51))['emotion_score'] == 100
 
 
@@ -83,9 +83,9 @@ def test_player_estimate_is_independent_of_emotion_and_smoothing_has_no_wrong_si
     player = rating['player_elo']
     assert player > INITIAL_ELO
     assert {r['player_elo'] for r in (first, second, opposite, lost)} == {player}
-    assert first['opponent_elo'] == player - 180
-    assert second['opponent_elo'] == player - 360
-    assert opposite['opponent_elo'] == player + 180
+    assert first['opponent_elo'] == player - 120
+    assert second['opponent_elo'] == player - 240
+    assert opposite['opponent_elo'] == player + 120
     assert lost['opponent_elo'] == player
 
 
@@ -230,7 +230,7 @@ def test_addressed_self_report_can_be_revised_for_one_turn(match):
     m.hear('Mình đang vui.')
     m.play('H3E3')
     m.tick()
-    assert m.rounds[-1]['applied_delta'] == 240
+    assert m.rounds[-1]['applied_delta'] == 160
     assert m.estimate()['emotion_score'] is None
 
 

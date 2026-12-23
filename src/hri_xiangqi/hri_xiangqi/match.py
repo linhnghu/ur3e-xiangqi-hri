@@ -819,7 +819,7 @@ class Match:
                     self.mood.add_behavior('fast_blunder', now)
                 else:
                     self.mood.add_behavior('blunder', now)
-            elif loss_cp is not None and loss_cp <= 20 and ch_elo >= 1450:
+            elif loss_cp is not None and loss_cp <= 20 and ch_elo >= 1350:
                 if baseline > 0.0 and recent_think >= 1.3 * baseline:
                     self.mood.add_behavior('slow_flow', now)
                 else:
