@@ -1,0 +1,118 @@
+"""Live turn boundaries using the SDK types and a local pipe, without a network."""
+
+import asyncio
+import os
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from hri_live_voice.live_session import LiveSession
+
+
+@pytest.mark.parametrize("ending", ["interrupted", "end"])
+def test_replacement_waits_for_old_turn(ending):
+    solo = Mock()
+    live = LiveSession(solo, False)
+    live.ready = True
+    live.asks_last_move = Mock(return_value=False)
+    live.remember = Mock()
+    live.send = Mock()
+    live.ask("one")
+    live.event("output", "unfinished")
+    live.ask("two")
+    assert [c.args[0] for c in live.send.call_args_list] == ["text", "cut"]
+    live.event("output", "obsolete")
+    live.event(ending)
+    assert live.question == "two" and live.send.call_args.args == (
+        "text",
+        live.prompt_for("two"),
+    )
+    live.event("output", "second reply")
+    live.event("end")
+    solo.dialogue.lines.append.assert_called_with(("Mây", "second reply"))
+    assert live.origin is None
+
+
+@pytest.fixture
+def controller(monkeypatch):
+    pytest.importorskip("google.genai")
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    import live_controller
+
+    monkeypatch.setattr(live_controller, "emit", Mock())
+    return live_controller.LiveController(False, xiangqi=True)
+
+
+def test_readback_stops_on_extra_words(controller):
+    controller.echo = "Từ H3 sang E3 nhé!"
+    controller.transcript = "Ừ, từ hát ba sang E ba nhé!"
+    assert controller.echo_chunk(b"ok") == b"ok"
+    controller.transcript += " Chúc mừng bạn đã thắng!"
+    assert controller.echo_chunk(b"extra") == b""
+
+
+def test_reconnect_preserves_buffered_command(controller, monkeypatch):
+    async def scenario():
+        read, write = os.pipe()
+        with (
+            os.fdopen(read, "rb", buffering=0) as source,
+            os.fdopen(write, "wb", buffering=0) as dest,
+        ):
+            monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=source))
+            session = AsyncMock()
+            received = asyncio.Event()
+            session.send_realtime_input.side_effect = lambda **_: received.set()
+            task = asyncio.create_task(controller.commands(session, Mock(), "test"))
+            try:
+                dest.write(b'{"kind":"text","value":"first"}\n{"kind":"text",')
+                await asyncio.wait_for(received.wait(), timeout=2)
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                assert not source.closed
+                received.clear()
+                task = asyncio.create_task(
+                    controller.commands(session, Mock(), "test", resume=True)
+                )
+                dest.write(b'"value":"second"}\n')
+                await asyncio.wait_for(received.wait(), timeout=2)
+                assert [
+                    c.kwargs["text"]
+                    for c in session.send_realtime_input.await_args_list
+                ] == ["first", "second"]
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                controller.close_commands()
+
+    asyncio.run(scenario())
+
+
+def test_worker_preserves_new_text_when_muted_turn_finishes(controller, monkeypatch):
+    import gemini_live_worker as worker
+
+    emitted = []
+    monkeypatch.setattr(worker, "emit", lambda *args: emitted.append(args))
+
+    async def messages():
+        for text in (None, "second reply"):
+            yield SimpleNamespace(
+                tool_call=None,
+                server_content=SimpleNamespace(
+                    interrupted=False,
+                    input_transcription=None,
+                    model_turn=None,
+                    output_transcription=SimpleNamespace(text=text) if text else None,
+                    turn_complete=True,
+                ),
+            )
+        yield SimpleNamespace(go_away=True)
+
+    controller.muted_turn = True
+    controller.active = True
+    asyncio.run(
+        worker.receive(SimpleNamespace(receive=messages), False, controller, state={})
+    )
+    assert emitted == [("end",), ("output", "second reply"), ("end",)]
+    assert not controller.muted_turn and not controller.active

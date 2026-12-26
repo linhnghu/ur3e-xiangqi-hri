@@ -192,6 +192,8 @@ class View:
 
     def prompt(self):
         m = self.m
+        if m.can_recover:
+            return 'Kiểm tra bàn rồi nhập “Thử lại”…'
         if m.quiz:
             return 'Ô đích, “Gợi ý” hoặc “Thôi đố”…'
         if m.offered_moves():
@@ -252,6 +254,8 @@ class View:
             command=lambda: self.quick_command('Thôi đố' if m.quiz else 'Đố mình'),
         )
         menu.add_command(label='Hoàn tác lượt vừa rồi', command=lambda: self.quick_command('Hoàn tác'))
+        if m.can_recover or (m.failed and m.ready and not m.game.red):
+            menu.add_command(label='Thử lại', command=lambda: self.quick_command('Thử lại'))
         menu.add_command(label='Tổng kết ván', command=lambda: self.quick_command('Tổng kết ván'))
         menu.add_command(
             label='Ván mới' if m.game.result else 'Đầu hàng ván này',
@@ -318,7 +322,7 @@ class View:
         if m.quiz:
             if cell and cell != m.quiz.source:
                 m.hear(cell)
-        elif cell and any(squares(move)[0] == cell for move in m.offered_moves()):
+        elif cell and any(cell in squares(move) for move in m.offered_moves()):
             m.hear(cell)
             self.selected = None
         elif not cell or cell == self.selected:

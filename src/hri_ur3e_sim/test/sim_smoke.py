@@ -1,5 +1,6 @@
 """Manual smoke test. Requires a fresh Gazebo world started with play:=false."""
 
+import argparse
 import os
 from time import monotonic
 
@@ -11,18 +12,21 @@ from hri_xiangqi.match import Match
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--inject-fault', action='store_true', help='Stop before the second capture transfer')
+    args = parser.parse_args()
     assert os.getenv('ROS_DOMAIN_ID') == '154' and os.getenv('ROS_LOCALHOST_ONLY') == '1'
     rclpy.init()
     node = Node('xiangqi_sim_check')
     arm = SimArm(node, 1.5)
     game = Match(arm, offline=True)
 
-    def wait(callback, seconds=50):
+    def wait(callback, seconds=50, *, expect_fault=False):
         end = monotonic() + seconds
         while monotonic() < end:
             rclpy.spin_once(node, timeout_sec=0.01)
             game.tick()
-            if game.failed:
+            if game.failed and not expect_fault:
                 raise RuntimeError(game.feedback)
             if callback():
                 return
@@ -37,9 +41,27 @@ def main():
         game.hear('Đưa pháo vào giữa')
         assert game.dialogue.options and arm.task is None
         game.hear('Khoan đã')
+        if args.inject_fault:
+            start = arm.start
+
+            def fail_before_capture(positions, step, *, park):
+                if step.source == 'B3':
+                    raise ValueError('Simulated failure before transfer 2')
+                start(positions, step, park=park)
+
+            arm.start = fail_before_capture
         game.hear('B3 sang B10')
         game.hear('Robot đang làm gì?')
         assert 'đang đi Pháo B3' in game.dialogue.lines[-1][1] and not game.game.history
+        if args.inject_fault:
+            wait(lambda: game.failed, expect_fault=True)
+            arm.start = start
+            assert game.can_recover and not game.synced and game.positions['B10'] == '@B10'
+            game.hear('Hoàn tác')
+            assert not game.pending and not game.game.history
+            game.hear('Thử lại')
+            assert game.pending and game.plan[0].source == 'B3'
+            print('PASS · phục hồi sau bước 1, chỉ tiếp tục bước 2.')
         wait(lambda: game.ready and len(game.game.history) == 2)
         game.hear('Vừa rồi mình đi gì?')
         assert 'Pháo B3 ăn ở B10' in game.dialogue.lines[-1][1]

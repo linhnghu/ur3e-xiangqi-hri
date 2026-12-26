@@ -18,6 +18,7 @@ from .layout import (
     TOUCH,
     Transfer,
     after,
+    joints,
     trajectory_profile,
 )
 
@@ -111,7 +112,9 @@ class SimArm(ArmBackend):
         if (
             self.task is not None
             or not self.scene
-            or monotonic() - self.seen >= 1.5
+            or not self.client.server_is_ready()
+            or not self.valve.get_subscription_count()
+            or monotonic() - self.seen >= 1
             or self.scene.get('held')
             or not verified(self.scene, positions)
         ):
@@ -266,6 +269,7 @@ class UrDriverArm(ArmBackend):
         controller_topic='/scaled_joint_trajectory_controller/follow_joint_trajectory',
         io_service='/io_and_status_controller/set_io',
         suction_pin=0,
+        recovery_check=None,
     ):
         from control_msgs.action import FollowJointTrajectory
         from rclpy.action import ActionClient
@@ -279,6 +283,9 @@ class UrDriverArm(ArmBackend):
         self._fjt_type = FollowJointTrajectory
         self.client = ActionClient(node, FollowJointTrajectory, controller_topic)
         self.io_service_name = io_service
+        self.io_client = None
+        self.recovery_check = recovery_check
+        self.joints_seen = None
         self.actual_joints = None
         self.pose = PARK
         self.task = self.error = None
@@ -289,6 +296,38 @@ class UrDriverArm(ArmBackend):
         table = dict(zip(msg.name, msg.position))
         if all(j in table for j in JOINTS):
             self.actual_joints = tuple(float(table[j]) for j in JOINTS)
+            self.joints_seen = monotonic()
+
+    def recover(self, positions):
+        """Require an independent idle, suction-off and board/rack check at PARK.
+
+        The overhead camera only knows colours. The hardware integrator must
+        supply recovery_check(positions) to confirm the remaining conditions.
+        Recovery itself never sends trajectories, valve or unlock commands.
+        """
+        now = monotonic()
+        seen = getattr(self.vision, 'seen', None)
+        if (
+            self.task is not None or not self.error or self.recovery_check is None
+            or self.joints_seen is None or not 0 <= now - self.joints_seen < 1
+            or self.actual_joints is None or seen is None or not 0 <= now - seen < 1.5
+        ):
+            return False
+        try:
+            if (
+                not self.client.server_is_ready()
+                or not self.vision.matches_board(positions)
+                or not dist(self.actual_joints, joints(*PARK, dh=self.dh)) < 0.01
+                or self.recovery_check(positions.copy()) is not True
+            ):
+                return False
+        except (OSError, RuntimeError, ValueError) as ex:
+            self.node.get_logger().error(f'Chưa xác nhận được trạng thái UR3e: {ex}')
+            return False
+        self.pose = PARK
+        self.error = None
+        self.stage = ''
+        return True
 
     def ready(self, positions):
         return (
@@ -312,7 +351,9 @@ class UrDriverArm(ArmBackend):
             from ur_msgs.srv import SetIO
         except ImportError as ex:
             raise ValueError('Cần cài ros-humble-ur-msgs và ur_robot_driver cho UR3e thật.') from ex
-        io_client = self.node.create_client(SetIO, self.io_service_name)
+        if self.io_client is None:
+            self.io_client = self.node.create_client(SetIO, self.io_service_name)
+        io_client = self.io_client
         if not io_client.service_is_ready():
             raise ValueError('Chưa kết nối được dịch vụ IO van hút trên UR3e.')
         a, b = SITES[step.source], SITES[step.target]

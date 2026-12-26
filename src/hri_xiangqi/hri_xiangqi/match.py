@@ -12,6 +12,7 @@ from hri_ur3e_sim.layout import Transfer, after
 from .adaptation import (
     MAX_ELO,
     MIN_ELO,
+    TAG_TTL,
     MoodWindow,
     adapt,
     grade,
@@ -110,6 +111,7 @@ class Match:
         self.live = XiangqiLive(self, audio)
         self.plan = deque()
         self.pending = self.analysis = self.choice = None
+        self.interrupted_plan = None
         self.failed = False
         self.provider = ''
         self.hint = None
@@ -187,8 +189,17 @@ class Match:
         return bool(self.pending or self.review or self.analysis or self.choice)
 
     @property
+    def can_recover(self):
+        return bool(
+            self.arm and (self.arm.error or self.interrupted_plan)
+            and getattr(self.arm, 'task', None) is None and not self.busy
+        )
+
+    @property
     def synced(self):
-        return not self.arm or self.arm.ready(self.positions)
+        return self.positions == self.game.positions and self.interrupted_plan is None and (
+            not self.arm or (not self.arm.error and self.arm.ready(self.positions))
+        )
 
     @property
     def ready(self):
@@ -196,8 +207,8 @@ class Match:
 
     @property
     def status(self):
-        if self.arm and self.arm.error:
-            return 'Đã dừng mô phỏng'
+        if self.arm and (self.arm.error or self.interrupted_plan):
+            return 'Tay máy đã dừng · Thử lại'
         if self.pending:
             return {'turn': 'UR3e đang đi', 'undo': 'Đang hoàn tác', 'reset': 'Đang xếp lại bàn'}[
                 self.pending[0]
@@ -288,6 +299,7 @@ class Match:
         self.last_conversation = monotonic()
         if self.partner.note and self.partner.note.invitation:
             self.partner.cancel()
+            self.offered = False
 
     def observe(self):
         t = monotonic()
@@ -399,10 +411,10 @@ class Match:
             base = 'Giọng vui vẻ hào hứng, có thể đùa nhẹ ăn mừng nhịp cờ kịch tính.'
         elif affect == 'bored':
             base = 'Giọng hoạt bát, pha chút đùa hóm hỉnh và khơi gợi thế cờ kịch tính để tăng hứng thú.'
+        elif affect == 'frustrated' or trend == 'buon':
+            base = 'Giọng nhẹ nhàng, ấm áp, kiên nhẫn và động viên, tránh chọc ghẹo.'
         elif trend == 'vui' or affect == 'flow':
             base = 'Giọng vui vẻ, thân thiện; có thể đùa nhẹ duyên dáng nếu hợp chuyện.'
-        elif trend == 'buon' or affect == 'frustrated':
-            base = 'Giọng nhẹ nhàng, ấm áp, kiên nhẫn và động viên, tránh chọc ghẹo.'
         else:
             base = 'Giọng tự nhiên, gần gũi, nhịp nói theo cách trò chuyện của người chơi.'
         return f'{base} {role_hint}'.strip()
@@ -464,7 +476,7 @@ class Match:
             self.feedback = 'Tin nhắn quá dài hoặc chứa khóa truy cập.'
             return
         action, value, line = ('chat', text, '') if chat else self.interpret(text, spoken=from_live)
-        self.last_conversation = monotonic()
+        self.touch_activity()
         self.partner.cancel()
         self.dialogue.sequence += 1
         self.feedback = ''
@@ -499,7 +511,7 @@ class Match:
         if action == 'chat':
             mood = mood_report(text)
             if mood:
-                self.report = mood, monotonic() + 90
+                self.report = mood, monotonic() + TAG_TTL
                 if self.override == 'auto':
                     self.reconsider()
             else:
@@ -531,6 +543,10 @@ class Match:
                             'met': 'Mệt rồi thì mình đánh nhẹ nhàng chậm rãi nhé, lúc nào muốn nghỉ cứ bảo.',
                             'cang_thang': 'Hít thở chút thôi, ván cờ vui là chính, cứ thong thả nhé.',
                             'chan': 'Nghe bạn nói thế, hay để mình đẩy nhịp cờ lên hoặc đố một câu nhé!',
+                            'boi_roi': 'Mình cùng xem từng nước nhé. Bạn muốn mình gợi ý không?',
+                            'lo_lang': 'Bạn cứ từ từ nhé, mình cùng xem cách đỡ.',
+                            'ngac_nhien': 'Bất ngờ nhỉ! Bạn muốn xem lại nước vừa rồi không?',
+                            'phan_khich': 'Ván này thú vị thật, mình chơi tiếp nhé!',
                         }[mood]
                     )
                     return True
@@ -544,6 +560,7 @@ class Match:
             return
         if not from_live:
             self.live.queue.clear()
+            self.live.replacement = None
             self.live.cut()
         if action == 'name':
             self.dialogue.name = value
@@ -574,11 +591,13 @@ class Match:
             self.epoch += 1
             self.quiz = value if action == 'quiz' else None
             self.started = None
+            self.paused_total = 0.0
             self.quiz_index += int(action == 'quiz')
             self.solved += int(action == 'solved')
             self.hint = value if action in ('solved', 'reveal') else None
             if self.hint:
                 self.assisted.add(self.hint)
+                self.dialogue.reference = self.command_version(), monotonic(), self.hint
             if action == 'solved':
                 self.mood.add_behavior('quiz_solved', monotonic())
                 self.persist_profile()
@@ -601,8 +620,9 @@ class Match:
             self.think(hint=True)
             return True
         elif action == 'retry':
-            if self.arm and self.arm.error and hasattr(self.arm, 'recover'):
-                self.arm.recover(self.positions)
+            if self.can_recover:
+                self._recover_arm()
+                return True
             if not self.offline and not self.live.process:
                 self.live.start()
             if not self.game.red and not self.game.result:
@@ -611,7 +631,7 @@ class Match:
             action, line, from_live
         ):
             return True
-        if action in ('undo', 'reset', 'clean', 'surrender_reset') and not self.pending:
+        if action in ('undo', 'reset', 'clean') and not self.pending:
             return True  # The 2D board has already confirmed the result.
         if line:
             self.say(line, from_live=from_live)
@@ -647,6 +667,9 @@ class Match:
         return False
 
     def undo(self, *, from_live=False):
+        if self.busy or not self.synced:
+            self.feedback = 'Chờ xác nhận lại bàn cờ trước khi hoàn tác.'
+            return
         if not self.game.turns or self.game.result:
             self.feedback = 'Chưa có lượt để hoàn tác.'
             return
@@ -698,11 +721,10 @@ class Match:
         self.dialogue.options = self.dialogue.reference = self.quiz = self.hint = self.started = None
         self.dialogue.invitation = None
         self.offered = False
-        self.paused = False
+        self.paused = self.paused and kind == 'turn' and not result.red
         self.pause_started = None
         self.paused_total = 0.0
-        self.was_paused_this_turn = False
-        self.absent_since = None
+        self.was_paused_this_turn = self.paused
         self.feedback = ''
         self.pending = kind, result
         self.plan = deque(steps)
@@ -743,6 +765,7 @@ class Match:
             self.provider = ''
             if kind == 'undo':
                 self.mood.samples.clear()
+                self.mood.visual_details.clear()
                 self.mood.add_behavior('undo', monotonic())
             else:
                 self.mood = MoodWindow()
@@ -862,8 +885,45 @@ class Match:
         self.feedback = message
         if self.pending and self.arm:
             self.arm.error = message
+            self.interrupted_plan = self.pending, tuple(self.plan)
         self.pending = self.choice = self.analysis = None
         self.plan.clear()
+        self.report_state()
+
+    def _recover_arm(self):
+        """Only an explicit retry may resume the unconfirmed part of a transfer."""
+        recovered = self.arm.recover(self.positions)
+        if not recovered and self.interrupted_plan:
+            # A late fault can occur after release but before confirmation.
+            pending, steps = self.interrupted_plan
+            expected = after(self.positions, steps[0])
+            if self.arm.recover(expected):
+                self.positions = expected
+                self.interrupted_plan = pending, steps[1:]
+                recovered = True
+        if not recovered:
+            self.feedback = 'Chưa xác nhận được vị trí quân và đầu hút. Hãy kiểm tra bàn và tay máy.'
+            self.say(self.feedback)
+            self.report_state()
+            return
+        self.failed = False
+        self.feedback = ''
+        if self.interrupted_plan:
+            pending, steps = self.interrupted_plan
+            self.interrupted_plan = None
+            # An unstarted Red move can be chosen again on the intact board.
+            if pending[0] == 'turn' and pending[1].red and self.positions == self.game.positions:
+                self.say('Bàn cờ đã khớp. Bạn chọn lại nước đi nhé.')
+                self.report_state()
+                return
+            self.pending = pending
+            self.plan = deque(steps)
+            self.say('Bàn đã khớp, mình tiếp tục phần còn lại nhé.')
+            self.advance()
+        elif not self.game.red and not self.game.result and self.synced:
+            self.think()
+        else:
+            self.say('Tay máy đã sẵn sàng rồi nhé.')
         self.report_state()
 
     def finished(self, *, announce=True):
@@ -1024,8 +1084,9 @@ class Match:
                 if not (recoverable and self._fallback_local_move()):
                     self.abort(str(ex))
         now = monotonic()
-        if self.game.red and self.ready and not self.quiz and self.started is None:
+        if self.game.red and self.ready and not self.quiz and not self.paused and self.started is None:
             self.started = now
+            self.paused_total = 0.0
         obs = self.observe()
         presence = obs.get('presence', 'unknown')
         if presence == 'absent':
@@ -1033,11 +1094,14 @@ class Match:
                 self.absent_since = now
             if self.partner.note and self.partner.note.invitation:
                 self.partner.cancel()
+                self.offered = False
         elif presence == 'present' and self.absent_since is not None:
             away_dur = now - self.absent_since
             self.absent_since = None
             if away_dur >= 25.0:
-                self.started = now
+                self.started = now if self.ready and self.game.red and not self.quiz else None
+                self.paused_total = 0.0
+                self.pause_started = now if self.paused else None
                 self.last_conversation = now
                 self.was_paused_this_turn = True
                 self.log_debug('AFK', f'Quay lại sau {away_dur:.0f}s')
@@ -1045,6 +1109,7 @@ class Match:
                     self.ready
                     and self.game.red
                     and not self.paused
+                    and not self.quiz
                     and self.live.commentary
                     and not self.live.origin
                     and not self.live.queue
@@ -1060,7 +1125,7 @@ class Match:
             and not self.paused
             and not self.quiz
             and not self.offered
-            and presence != 'absent'
+            and self.absent_since is None
             and self.live.commentary
             and not self.live.origin
             and not self.live.queue

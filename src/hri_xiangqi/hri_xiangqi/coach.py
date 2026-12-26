@@ -9,7 +9,7 @@ from .game import VARIANT, rules, squares
 
 
 def screen(game, src, dst):
-    """Square of the single screen of a legal cannon capture."""
+    """Find a piece between aligned squares, e.g. the screen in a cannon capture."""
     for cell in game.board:
         if src[0] == cell[0] == dst[0]:
             lo, hi = sorted((int(src[1:]), int(dst[1:])))
@@ -457,6 +457,10 @@ def explain_illegal(game, move):
             return f'Tốt ở {src} không được đi lùi đâu nhé.'
         if r1 <= 5 and f1 != f2:
             return f'Tốt ở {src} chưa qua sông nên chỉ tiến thẳng một bước được thôi.'
+    elif piece == 'R' and (f1 == f2 or r1 == r2):
+        blocker = screen(game, src, dst)
+        if blocker:
+            return f'Xe ở {src} bị quân ở {blocker} cản đường, chưa đi tới {dst} được.'
     elif piece == 'C' and target:
         between = _count_between(game.board, src, dst)
         if between is not None and between != 1:

@@ -141,7 +141,7 @@ def test_quiz_never_dispatches(m):
     m.hear('Bê mười')
     assert 'Đúng rồi' in last(m) and 'Mã' in last(m)
     assert not m.quiz and m.solved == 1 and m.hint == 'B3B10'
-    assert m.reference() is None
+    assert m.reference() == 'B3B10' and not m.game.history
     m.hear('Đố nữa')
     assert m.quiz.source == 'H3'
     m.hear('Xem đáp án')

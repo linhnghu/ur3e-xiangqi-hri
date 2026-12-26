@@ -66,7 +66,7 @@ flowchart LR
   - Theo dõi trạng thái **`presence`** (`present` / `absent` / `unknown`): khi camera không thấy mặt hoặc bạn quay đi lâu, hệ thống **không gán nhầm là chán**, tự hoãn nhắc nhở, và khi bạn quay lại sau `≥ 25 s` sẽ chào đón nhẹ một câu và đặt lại đồng hồ.
   - Hỗ trợ **tạm dừng / tiếp tục** tự nhiên bằng giọng nói hoặc trong menu, giãn lịch nhắc (`+20 s`/lần, trần `110 s`) khi bạn từ chối gợi ý (`"Chưa cần đâu"`, `"Đừng giục"`), reset bộ đếm khi bạn click bàn cờ / gõ phím, và loại bỏ thời gian AFK (`> 90 s`) khỏi `think_times`.
 - **Sửa lỗi tin cậy (Trust Repair)**: khi người chơi đọc nước không hợp lệ, `explain_illegal()` giải thích cụ thể nguyên nhân (Mã bị cản chân, Pháo thiếu ngòi, Tượng không qua sông, Tốt chưa qua sông, lộ mặt Tướng/đang bị chiếu…) thay vì chỉ báo lỗi chung chung.
-- **Học qua câu đố tương tác (`"Đố mình"`)**: Mây khoanh quân trên bàn cờ, đặt câu hỏi trực quan, cung cấp manh mối dần dần và chấm điểm câu trả lời ngay trên giao diện.
+- **Học qua câu đố tương tác (`"Đố mình"`)**. Giải đúng hoặc xem đáp án chỉ đánh dấu nước cờ. Nói “Đánh nước đó” để đi nước vừa giải khi thế cờ còn nguyên.
 
 ![Mây đặt câu đố về Pháo B3 và gợi ý về quân làm ngòi ở B8](src/hri_xiangqi/docs/do-minh.png)
 
@@ -80,11 +80,12 @@ flowchart LR
 | `Chuyển Pháo từ B3 sang B10` / `E4 E5` | Lệnh theo tọa độ `A–I × 1–10` |
 | `Bạn nghĩ sao về H3 sang E3?` | Chỉ thảo luận chiến thuật, không tự đi quân |
 | `Vậy đi nước đó đi` / `Đánh nước đó` / `Vì sao?` | Thực thi ngay nước vừa bàn/gợi ý (hiệu lực 120 s cùng thế cờ) hoặc giải thích |
-| `Đợi mình chút` / `Mình bận chút` / `Tạm dừng` | Tạm dừng ván, ngắt lời nhắc và không tính thời gian bận vào nhịp nghĩ |
-| `Mình quay lại rồi` / `Tiếp tục` / `Đánh tiếp đi` | Tiếp tục ván cờ (mọi lệnh đi cờ/gợi ý/hoàn tác cũng tự thoát tạm dừng) |
+| `Chờ mình tí` / `Mình bận chút` / `Tạm dừng` | Tạm dừng ván, ngắt lời nhắc và không tính thời gian bận vào nhịp nghĩ |
+| `Mình quay lại rồi` / `Tiếp tục` / `Chơi tiếp` | Tiếp tục ván cờ (mọi lệnh đi cờ/gợi ý/hoàn tác cũng tự thoát tạm dừng) |
 | `Vừa rồi mình đi gì?` / `Bạn vừa đi ô nào?` | Nhắc lại nước đi đã xác nhận trên bàn |
 | `Robot đang làm gì?` / `Tổng kết ván` | Báo cáo trạng thái tay máy và diễn biến ván đấu |
 | `Đố mình` / `Gợi ý` / `Đáp án` / `Thôi đố` | Chế độ câu đố cờ tướng trực quan trên bàn |
+| `Thử lại` | Kiểm tra tay máy và bàn sau lỗi. Khi ăn quân dở dang, chỉ tiếp tục phần chưa hoàn tất sau khi đối chiếu vị trí. |
 | `Hoàn tác` / `Đi nhầm rồi` | Tay máy trả lại lượt vừa rồi (cả Đen và Đỏ nếu đã đi) |
 | `Làm huấn luyện viên nhé` / `Chơi kịch tính đi` / `Nói chuyện bình thường thôi` | Chuyển đổi vai trò xã hội (`coach` / `rival` / `friend`) |
 | `Tắt loa đi` / `Bật lại loa` / `Ít nói thôi` | Kiểm soát âm thanh và mức chủ động nói (mic vẫn nghe lệnh bật lại) |
@@ -101,8 +102,8 @@ flowchart LR
 | Kênh | Trọng số gốc (V / A) | Tín hiệu & kỹ thuật xử lý |
 |---|---|---|
 | **1. Khuôn mặt & blendshapes** (`face.py`) | `40%` (`0.45 / 0.25`) | **Ensemble 50/50** giữa `HSEmotion (enet_b0_8_va_mtl.onnx)` (8 biểu cảm + `Valence/Arousal` trực tiếp) và `MobileFaceNet` (7 lớp), kết hợp **YuNet** + **`MediaPipe FaceLandmarker` (52 ARKit blendshapes)**: phát hiện **8 nhãn** (`vui`, `ngac_nhien`, `tap_trung`, `binh_thuong`, `lo_lang`, `cang_thang`, `buon`, `met_moi`), tách hẳn nhíu mày tập trung cờ (`tap_trung`) khỏi buồn/căng, phát hiện mệt mỏi thật từ camera (PERCLOS/ngáp → `met_moi`), `BaselineCalibrator` 18 khung nghỉ và `head_pose_engaged()`. Phát thêm chi tiết JSON trên `/xiangqi/expression_detail`. |
-| **2. Nội dung lời nói** (`text_emotion.py`, `adaptation.py`) | `35%` (`0.40 / 0.20`) | Bộ lọc từ khóa **nhận biết phủ định** tiếng Việt (*"không hay"*, *"đỡ căng"*, *"lo quá"*, *"rối quá"*) kết hợp mô hình **`ViSoBERT` INT8 ONNX (`98.4 MB`)** huấn luyện trên **UIT-VSMEC** chạy cục bộ (~`13 ms`/câu) và bộ lọc bỏ qua lệnh cờ thuần (`0/30` báo nhầm). Lời tự báo (`mood_report()`) luôn ưu tiên cao nhất trong 90 s. |
-| **3. Giọng điệu cục bộ** (`playback.py`) | `15%` (`0.05 / 0.35`) | `ProsodyTracker` v3 (100% `numpy` thuần, không phụ thuộc `scipy`) trên frame PCM 16 kHz 40 ms: **chuẩn hóa Z-score cá nhân** theo `log RMS`, **spectral centroid**, **F0 autocorrelation**, nhịp nói liên tục (`active_ratio`), độ biểu cảm và ZCR → xuất `score`, `arousal`, `confidence`, `f0_hz`, `spectral_centroid_hz`. |
+| **2. Nội dung lời nói** (`text_emotion.py`, `adaptation.py`) | `35%` (`0.40 / 0.20`) | Bộ lọc từ khóa **nhận biết phủ định** tiếng Việt (*"không hay"*, *"đỡ căng"*, *"lo quá"*, *"rối quá"*) kết hợp mô hình **`ViSoBERT` INT8 ONNX (`98.4 MB`)** huấn luyện trên **UIT-VSMEC** chạy cục bộ (~`13 ms`/câu) và bộ lọc bỏ qua lệnh cờ thuần (`0/30` báo nhầm). Lời tự báo có ưu tiên trong lượt, tối đa 30 giây. Nhãn hết hiệu lực sau 30 giây, điểm từ lời nói và giọng giảm dần về trung tính và hết hạn sau 90 giây. |
+| **3. Giọng điệu cục bộ** (`playback.py`) | `0%` (`0 / 0.35`) | Điểm giọng chỉ phản ánh mức kích hoạt. Nói to không tự làm tăng Elo. `ProsodyTracker` v3 (100% `numpy` thuần, không phụ thuộc `scipy`) trên frame PCM 16 kHz 40 ms: **chuẩn hóa Z-score cá nhân** theo `log RMS`, **spectral centroid**, **F0 autocorrelation**, nhịp nói liên tục (`active_ratio`), độ biểu cảm và ZCR → xuất `score`, `arousal`, `confidence`, `f0_hz`, `spectral_centroid_hz`. |
 | **4. Thời gian suy nghĩ & hành vi** (`adaptation.py`, `match.py`) | `10%` (`0.10 / 0.20`) | Tốc độ nghĩ tương đối (`think_times`, loại bỏ AFK `> 90 s`/tạm dừng), độ khó thế cờ (`challenge_elo`), **Leite Emotivector (`eval_swing`)**, chu trình có trễ **D’Mello (`confused → frustrated`)**, `in_check`, chênh lực lượng và chuỗi hành vi (`undo`, `hint`, `blunder`, `fast_blunder`, `slow_flow`, `quiz_solved`). |
 
 ### Mười trạng thái cảm xúc HRI & phản hồi đồng bộ
@@ -115,7 +116,7 @@ flowchart LR
 | `focused` (Tập trung sâu) | Giữ nguyên (`delta = 0`) | Thật gọn và yên tĩnh để người chơi tính nước | Giãn lịch nhắc (`×1,25`, tối đa `90 s`) |
 | `confused` (Bối rối tích cực) | Giữ nguyên (`delta = 0`, tránh vội hạ Elo) | Điềm tĩnh, gợi mở, không vội lộ lời giải | Giãn lịch nhắc (`×1,25`, tối đa `90 s`) |
 | `anxious` (Lo lắng) | Nới ít nhất `-80` (đơn điệu theo điểm cảm xúc) | Nhẹ nhàng, trấn an, nhắc cứ thong thả | Rút ngắn nhẹ (`×0,85`, tối thiểu `28 s`) |
-| `frustrated` (Căng thẳng) | Giảm mượt để giảm áp lực (tối đa `-240`, giới hạn `±120`/lượt) | Ấm áp, kiên nhẫn, động viên, tránh chọc ghẹo | Nhẹ nhàng mời **gợi ý** (`hint`) mở đường |
+| `frustrated` (Căng thẳng) | Mục tiêu giảm từ 60 đến 240 Elo, giới hạn thay đổi `±120`/lượt với tín hiệu suy ra | Ấm áp, kiên nhẫn, động viên, tránh chọc ghẹo | Nhẹ nhàng mời **gợi ý** (`hint`) mở đường |
 | `bored` (Chán / Êm) | Luôn đẩy tối thiểu `+100` Elo để tăng kịch tính | Hoạt bát, hóm hỉnh, khơi gợi kịch tính | Chủ động rủ chơi **câu đố cờ** (`quiz`) |
 | `tired` (Mệt mỏi) | Nới tối thiểu `-120` Elo (cả khi phát hiện mệt qua camera) | Êm dịu, ngắn gọn, không giục | Giãn thời gian chờ nhắc (`×1,35`, tối đa `95 s`) |
 | `balanced` (Cân bằng) | Bám sát ước lượng Elo nội bộ của người chơi | Tự nhiên, gần gũi theo vai trò đã chọn | Hỏi gợi ý tối đa 1 lần mỗi lượt (tùy ngữ cảnh) |
@@ -256,6 +257,8 @@ ros2 topic echo --no-daemon --once --qos-reliability reliable --qos-durability t
 ---
 
 ## Kiểm thử & Chất lượng mã
+
+Xem [kết quả kiểm tra HRI và quy trình phục hồi sau lỗi gắp](src/hri_xiangqi/docs/kiem-tra-hri.md).
 
 ```bash
 cd ~/ur3_final_project

@@ -10,7 +10,6 @@ from hri_live_voice.player import (
     ACTIONS,
     DISCUSSION,
     NUMBERS,
-    asks_last_move,
     direct_reference,
     level_request,
     normalize,
@@ -37,7 +36,7 @@ LETTERS = {
     'b': 'B',
     'be': 'B',
     'c': 'C',
-    'xe': 'C',
+    'ce': 'C',
     'd': 'D',
     'de': 'D',
     'e': 'E',
@@ -53,9 +52,10 @@ LETTERS = {
 
 def text_form(text):
     accented_four = re.sub(r'\btư\b', '4', text, flags=re.IGNORECASE)
+    accented_four = re.sub(r'\bxê\b', 'c', accented_four, flags=re.IGNORECASE)
     raw = normalize(accented_four).rstrip('.,?!…')
     raw = ' '.join({**NUMBERS, 'muoi': '10', 'tu': 'tu'}.get(w, w) for w in raw.split())
-    col_pat = r'a|be?|c|xe|de?|e|f|ep|g|gie|h|hat|i'
+    col_pat = r'a|be?|ce?|de?|e|f|ep|g|gie|h|hat|i'
     raw = re.sub(
         rf'\b(?:o)?({col_pat}) tu\b(?! (?:o )?(?:{col_pat})(?:10|[1-9]|\b))',
         lambda m: LETTERS[m[1]] + '4',
@@ -173,10 +173,9 @@ def choose_source(choices, raw):
             return 'move', ordered[side[1] == 'phai']
     cell = re.fullmatch(rf'(?:(?:con|quan|o|chon|lay|an|sang|toi|den) )*({CELL})', text_form(raw))
     if cell:
-        if same_source and any(squares(m)[1] == cell[1] for m in choices):
-            return choice([m for m in choices if squares(m)[1] == cell[1]])
-        if any(squares(m)[0] == cell[1] for m in choices):
-            return choice([m for m in choices if squares(m)[0] == cell[1]])
+        matches = [m for m in choices if cell[1] in squares(m)]
+        if matches:
+            return choice(matches)
 
 
 def ask_source(game, choices):
@@ -267,18 +266,16 @@ def reference_request(raw, plain, is_question=False):
     )
 
 
-def _extract_unique_legal_move(game, text):
-    """Extract a single unambiguous legal Red move from coordinates or Vietnamese notation."""
+def _mentioned_moves(game, text):
+    """Collect legal moves, allowing the verified cannon screen between two cells."""
     if not text or not game.red:
-        return None
+        return set()
     cells = coordinates(text)
-    found = []
-    for a, b in itertools.pairwise(cells):
-        move = a + b
-        if move in game.legal and move not in found:
-            found.append(move)
-    if found:
-        return found[0] if len(found) == 1 else None
+    found = {a + b for a, b in itertools.pairwise(cells) if a + b in game.legal}
+    for src, pivot, dst in zip(cells, cells[1:], cells[2:], strict=False):
+        if (game.board.get(src) == 'C' and dst in game.board and src + dst in game.legal
+                and screen(game, src, dst) == pivot):
+            found.add(src + dst)
     tokens = re.findall(r'\w+', normalize(text))
     words = ' '.join({**NUMBERS, 'tu': '4'}.get(w, w) for w in tokens)
     notation = game.notation()
@@ -291,9 +288,9 @@ def _extract_unique_legal_move(game, text):
             continue
         key = kind + file_num + DIRECTION[direction] + step
         move = notation.get(key)
-        if move and move in game.legal and move not in found:
-            found.append(move)
-    return found[0] if len(found) == 1 else None
+        if move and move in game.legal:
+            found.add(move)
+    return found
 
 
 def surrender_clean_request(raw, plain, is_question=False):
@@ -342,6 +339,7 @@ def surrender_clean_request(raw, plain, is_question=False):
     ) or re.fullmatch(r'(?:minh|toi|to|em) thua(?: roi| van nay)?', cleaned):
         return 'surrender'
     if re.fullmatch(
+        r'(?:don|xep lai) ban(?: co)?(?: va)? choi van moi|'
         r'(?:don|don dep|thu don)(?: lai)? ban(?: co)?(?: moi)?|'
         r'(?:xep|sap xep) lai (?:ban(?: co)?|quan(?: co)?)|'
         r'xep ban(?: co)? moi|'
@@ -377,11 +375,11 @@ def pause_resume_request(raw, plain, is_question=False):
         return None
     cleaned = re.sub(
         r'^(?:(?:may oi|may|ban|robot oi|thoi|u|um|ok|duoc|vay|the|lam on|nho ban|nho may|'
-        r'cho minh|cho toi|cho to|cho em) )+',
+        r'giup minh|giup toi) )+',
         '',
         text.strip(),
     )
-    cleaned = re.sub(r'\b(?:giup|cho|ho) (?:toi|minh|to|em)\b', '', cleaned)
+    cleaned = re.sub(r'(?<= )(?:giup|cho|ho) (?:toi|minh|to|em)\b', '', cleaned)
     cleaned = re.sub(
         r'(?: (?:nhe|nha|voi|luon|di|nao|a|day|may oi|may|ban oi))+$',
         '',
@@ -393,7 +391,7 @@ def pause_resume_request(raw, plain, is_question=False):
     if re.fullmatch(
         r'(?:(?:doi|cho)(?: (?:minh|toi|to|em))?(?: (?:mot |1 )?(?:chut|ti|teo|lat|phut|vai phut|giay|chut xiu)|'
         r' (?:minh|toi|to|em) (?:nghe dien thoai|ra ngoai|lam viec|di ve sinh|di lay nuoc)(?: chut| ti)?)|'
-        r'(?:(?:minh|toi|to|em) )?(?:(?:hoi |dang )?ban(?: (?:mot |1 )?(?:chut|ti|lat|viec))?|'
+        r'(?:(?:minh|toi|to|em) )?(?:(?:hoi |dang )?ban(?: (?:mot |1 )?(?:chut|ti|lat|viec|roi))?|'
         r'co (?:chut|it) viec(?: ban)?|ra ngoai(?: chut| ti)?)|'
         r'tam (?:dung|nghi)(?: (?:mot |1 )?(?:chut|ti|lat|van co))?|'
         r'nghi tay(?: (?:mot |1 )?(?:chut|ti|lat))?)',
@@ -414,6 +412,12 @@ def mood_report(text):
     """Accept a direct first-person statement, including a punctuated wake phrase."""
     plain = re.sub(r'^may oi[.!…]*\s+', '', normalize(text))
     cleaned = plain.rstrip('!.…')
+    direct = re.fullmatch(
+        r'(?:toi|minh|to|em) (?:dang )?(?:cam thay |thay )?(?:hoi |rat )?'
+        r'(boi roi|lo lang|ngac nhien|phan khich)(?: qua| lam| roi)?', cleaned,
+    )
+    if direct:
+        return direct[1].replace(' ', '_')
     if re.fullmatch(r'(?:toi|minh|to|em) (?:dang )?(?:cam thay |thay )?binh thuong', cleaned):
         return 'binh_thuong'
     if re.fullmatch(r'(?:toi|minh|to|em) (?:dang )?(?:cam thay |thay )?(?:hoi |rat )?met(?: qua| lam| roi)?', cleaned):
@@ -429,12 +433,18 @@ def mood_report(text):
 
 
 def classify(text, game, *, spoken=False, choices=()):
-    plain = normalize(text).rstrip('.,?!…')
+    # Preserve the spoken file A and distinguish "dùng" from "đừng".
+    cleaned = re.sub(r'^(?:(?:ừ|ừm|à|ờ|rồi|ok)[,\s]+)+', '', text.strip(), flags=re.IGNORECASE)
+    plain = normalize(re.sub(r'\bxê\b', 'c', cleaned, flags=re.IGNORECASE)).rstrip('.,?!…')
     # Live may punctuate the wake phrase as a separate sentence.
     plain = re.sub(r'^may oi[.!?…]+\s*', 'may oi ', plain)
     level = level_request(plain, '?' in text)
     if level:
         return level, None
+    for request in (surrender_clean_request, pause_resume_request):
+        action = request(plain, plain, '?' in text)
+        if action:
+            return action, None
     raw = re.sub(r'^(?:(?:may oi|may|xin|hay|ban|lam on|nho ban|toi muon|minh muon) )+', '', plain)
     raw = re.sub(r'\b(?:giup|cho|ho) (?:toi|minh)\b', '', raw)
     raw = re.sub(r'(?: (?:di|nhe|nha|voi|luon))+$', '', raw.strip())
@@ -452,6 +462,7 @@ def classify(text, game, *, spoken=False, choices=()):
         'giup minh mot nuoc',
         'co the goi y duoc khong',
         'minh bi roi',
+        'minh bi qua',
         'bi qua',
         'di nuoc nao bay gio',
         'nen di con nao',
@@ -536,6 +547,8 @@ def classify(text, game, *, spoken=False, choices=()):
         return pause_cmd, None
     if reference_request(raw, plain, '?' in text):
         return 'reference', None
+    if re.fullmatch(r'(?:co the )?(?:di lai|hoan tac) duoc khong', raw):
+        return 'undo', None
     if '?' in text or plain.startswith('tro chuyen '):
         return 'chat', text
     if direct_reference(raw.replace('nhu may goi y', 'nhu ban goi y')) or raw in (
@@ -544,7 +557,7 @@ def classify(text, game, *, spoken=False, choices=()):
         'choi nuoc vua goi y',
     ):
         return 'reference', None
-    if raw in ('thoi', 'thoi bo di', 'bo lenh', 'khoan', 'khoan da', 'huy'):
+    if raw in ('thoi', 'thoi bo di', 'bo lenh', 'khoan', 'khoan da', 'huy', 'khoan da dung di nuoc do'):
         return 'cancel', None
     discussion_text = normalize(re.sub(r'\bdùng\b', 'su_dung', text, flags=re.IGNORECASE))
     if DISCUSSION.search(discussion_text):
@@ -563,6 +576,7 @@ def classify(text, game, *, spoken=False, choices=()):
         'lui mot nuoc',
         'di nham roi',
         'minh di nham',
+        'minh di nham roi',
         'xin di lai',
         'cho minh di lai',
         'cho di lai',
@@ -584,17 +598,24 @@ def classify(text, game, *, spoken=False, choices=()):
     if raw in ACTIONS:
         return ACTIONS[raw], None
     raw = re.sub(
-        r'^(?:(?:minh|toi|to|em|hay|cu|di chuyen|di|dua|chuyen|danh|dat|chon|cho|day|nhay|keo|quan|con|nuoc) )+',
+        r'^(?:(?:minh|toi|to|em|hay|cu|di chuyen|di|dua|chuyen|danh|dat|chon|cho|day|nhay|keo|quan|con|nuoc|dung) )+',
         '',
         raw,
     )
+    # Keep "lấy Mã B10" as a capture, but strip "lấy" before a full move.
+    raw = re.sub(
+        r'^lay (?=.+ (?:sang|den|toi|qua|vao|ra|len|xuong|lui|ve|tien|tan|thoai|binh|ngang|an|bat) )',
+        '', raw,
+    )
+    raw = re.sub(r'^(?:con|quan) ', '', raw)
+    raw = re.sub(r'^sau (?=(?:xe|ma|phao|tot|chot|tuong|voi|si)\b)', 'hau ', raw)
     has_accents = any(ord(ch) > 127 for ch in text)
     if has_accents and re.search(
         r'\b(?:xe|mã|ma|pháo|phao|tốt|tot|chốt|chot|tượng|tướng|tuong|voi|sĩ|si)\s+sau\b',
         text.casefold(),
     ):
         raw = re.sub(r'\b(xe|ma|phao|tot|chot|tuong|voi|si) sau\b', r'\1 hau', raw, count=1)
-    # Parse traditional Vietnamese notation before "xe 1" is taken for C1.
+    # Parse traditional Vietnamese notation before coordinate commands.
     words = ' '.join({**NUMBERS, 'tu': '4'}.get(w, w) for w in raw.split())
     tandem = re.fullmatch(
         r'(?:(tien|truoc|hau|sau) (\w+)|(\w+) (tien|truoc|hau|sau))(?: ?([1-9]))? '
@@ -642,7 +663,6 @@ def classify(text, game, *, spoken=False, choices=()):
         return 'clarify', None
     # Normalize mixed traditional file number + coordinate/capture phrasing
     # (e.g. "pháo 2 ăn mã h10", "pháo 2 ăn mã", "pháo 8 sang e3", "xe 1 ăn tốt")
-    # BEFORE text_form() can turn "xe 1" into "C1".
     file_prefix = re.match(
         r'^((?:(?:dung|lay) )?)(xe|ma|phao|tot|chot|tuong|voi|si|soai) ?([1-9]) '
         r'(an|bat|lay|diet|xoi|sang|den|toi|qua|vao|ra|len|xuong|lui|ve|tien|thoai|binh)\b(.*)$',
@@ -658,8 +678,18 @@ def classify(text, game, *, spoken=False, choices=()):
         on_file = [c for c, p in game.board.items() if c[0] == col and p in allowed_kinds]
         if len(on_file) == 1:
             raw = f'{lead}{p_word} {on_file[0]} {verb}{rest}'
+        else:
+            return 'clarify', None
     # Normalize the phrase before the spoken digit "tám" consumes "tâm".
     cmd = text_form(raw.replace('trung tam', 'giua'))
+    advance = re.fullmatch(r'(?:len|tien) ma (?:ben )?(trai|phai)', cmd)
+    if advance:
+        return choice([
+            move for move in game.legal
+            for src, dst in [squares(move)]
+            if game.board[src] == 'N' and int(dst[1:]) > int(src[1:])
+            and (src[0] < 'E' if advance[1] == 'trai' else src[0] > 'E')
+        ])
     # Natural Vietnamese capture commands:
     # 1) "pháo b3 ăn mã b10", "dùng pháo b3 ăn con mã ở b10", "b3 ăn mã b10"
     cap_full = re.fullmatch(
@@ -688,9 +718,10 @@ def classify(text, game, *, spoken=False, choices=()):
             if game.board.get(dst_cell, '').upper() not in allowed_dst:
                 return 'move', None
         return 'move', src_cell + dst_cell
-    # 2) "pháo h7 ăn tốt", "dùng pháo h7 ăn tốt", "pháo ăn mã", "pháo trái ăn mã", "h7 ăn tốt"
+    # 2) Resolve optional attacker and required victim against legal captures.
+    attacker = rf'(?:(?:tu|o) )?({CELL})|(\w+)(?: (?:ben )?(trai|phai))?(?: (?:tu|o)? ?({CELL}))?'
     cap_by_victim = re.fullmatch(
-        rf'(?:(?:dung|lay) )?(?:(?:(?:tu|o) )?({CELL})|(\w+)(?: (?:ben )?(trai|phai))?(?: (?:tu|o)? ?({CELL}))?) '
+        rf'(?:(?:dung|lay) )?(?:(?:{attacker}) )?'
         rf'(?:an|bat|lay|diet|xoi)(?: (?:con|quan))? (\w+)(?: (?:den|cua may|cua ban))?',
         cmd,
     )
@@ -788,6 +819,11 @@ def classify(text, game, *, spoken=False, choices=()):
         ]
         if dst == 'giua' and 'C' not in candidate_kinds:
             return 'clarify', None
+        if source and dst != 'giua':
+            move = source + dst
+            if move in game.legal and game.board[source] not in candidate_kinds:
+                return 'move', None
+            return 'move', move
         by_kind = []
         for kind in candidate_kinds:
             sources = sorted(c for c, p in game.board.items() if p == kind)
@@ -861,6 +897,10 @@ def repeats_playback(speech, playback):
         return True
     if '?' in speech or heard.startswith('may oi '):
         return False
+    if len(heard.split()) >= 5 and f' {heard} ' in f' {spoken} ':
+        return True
+    if heard in ('do minh', 'van moi', 'don ban', 'goi y', 'hoan tac', 'dau hang', 'xin thua', 'thu lai'):
+        return f' {heard} ' in f' {spoken} '
     if heard in PIECES and spoken.startswith(heard + ' '):
         return True
     if set(notation(heard)).intersection(notation(spoken)):
@@ -873,6 +913,15 @@ def repeats_playback(speech, playback):
     return any(cells == previous[i : i + 2] for i in range(len(previous) - 1))
 
 
+def asks_last_move(text):
+    """The transport's recall fallback always describes Mây, who plays Black."""
+    return bool(re.fullmatch(
+        r'(?:may oi )?(?:ban|may|(?:quan )?den) (?:vua|moi|vua moi) (?:di|dat|danh|chuyen)'
+        r'(?: quan)?(?: vao| o| sang)? (?:o nao|dau|nuoc nao)(?: vay| the| nhi| day| a)*',
+        normalize(text).rstrip('?.!…'),
+    ))
+
+
 class XiangqiLive(LiveSession):
     worker_args = ('--xiangqi',)
     asks_last_move = staticmethod(asks_last_move)
@@ -883,6 +932,8 @@ class XiangqiLive(LiveSession):
         self.check_against = ''
 
     def event(self, event, text=''):
+        if event == 'activity' or (event == 'input' and not self.input):
+            self.solo.touch_activity()
         if event == 'prosody':
             if isinstance(text, dict) and isinstance(text.get('score'), (int, float)):
                 arousal = text.get('arousal') if isinstance(text.get('arousal'), (int, float)) else None
@@ -1018,21 +1069,22 @@ class XiangqiLive(LiveSession):
             return
         asked_cells, suggested_cells = coordinates(question), coordinates(answer)
         q_check = normalize(re.sub(r'\bdùng\b', 'su_dung', question, flags=re.IGNORECASE))
-        if re.search(r'\b(?:dung|khong di|huy|khoan|hoac)\b', q_check) or (
-            len(asked_cells) == 2 and set(suggested_cells) - set(asked_cells)
-        ):
+        if re.search(r'\b(?:dung|khong di|huy|khoan|hoac)\b', q_check):
             self.solo.dialogue.reference = None
             return
         game = self.solo.game
+        suggestions = _mentioned_moves(game, answer)
         move = None
         if len(asked_cells) == 2 and ''.join(asked_cells) in game.legal:
-            move = ''.join(asked_cells)
-        elif len(asked_cells) <= 1:
-            candidate = _extract_unique_legal_move(game, answer)
-            if candidate and (not asked_cells or asked_cells[0] in squares(candidate)):
+            if not suggestions or suggestions == {''.join(asked_cells)}:
+                move = ''.join(asked_cells)
+        elif len(asked_cells) <= 1 and len(suggestions) == 1:
+            candidate = next(iter(suggestions))
+            if not asked_cells or asked_cells[0] in squares(candidate):
                 move = candidate
         if move:
-            self.solo.dialogue.reference = (version or self.origin[0], monotonic(), move)
+            origin = self.origin[0] if self.origin else self.solo.command_version()
+            self.solo.dialogue.reference = (version or origin, monotonic(), move)
         elif asked_cells or suggested_cells:
             # Ambiguous coordinates were discussed — clear any stale hint reference.
             self.solo.dialogue.reference = None

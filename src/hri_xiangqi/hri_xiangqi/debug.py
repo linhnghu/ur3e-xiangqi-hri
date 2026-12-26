@@ -168,6 +168,8 @@ class DebugView:
             row,
             n,
             m.override,
+            m.live.status,
+            m.provider,
             bool(m.review),
             m.status,
             m.role,
@@ -266,6 +268,8 @@ class DebugView:
             ch_weight = float(info.get('weight', 0.0))
             ch_conf = float(info.get('confidence', 0.0))
             ch_detail = str(info.get('detail', ''))
+            if ch_key == 'prosody' and active:
+                ch_detail = f'A={info["arousal"]:+.2f}'
             t(22, cy, ch_name, 9, INK if active else MUTED, bold=active)
             bar_x0, bar_x1 = 104, 240
             c.create_rectangle(bar_x0, cy - 4, bar_x1, cy + 4, fill=LIGHT, outline='')

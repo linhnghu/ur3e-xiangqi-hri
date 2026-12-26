@@ -212,9 +212,8 @@ class LiveSession:
         replacement = self.replacement
         self.reset_turn()
         if replacement:
-            self.begin()
-            self.question = replacement
-            self.remember(replacement)
+            # Open the next turn only after the worker has closed the muted one.
+            self.ask(replacement)
 
     def announce(self, line, *, shown=False):
         if not self.sound:
@@ -256,7 +255,6 @@ class LiveSession:
         if not automatic and self.process and not self.ready and len(self.queue) < 5:
             self.queue.append(text)
             return
-        prompt = text if automatic else self.prompt_for(text)
         if self.origin and self.ready and not automatic:
             if recall:
                 self.cut()
@@ -265,7 +263,6 @@ class LiveSession:
             if (self.output or self.readback) and not self.replacement:
                 self.cut()
                 self.replacement = text
-                self.send('text', prompt)
                 return
             if len(self.queue) < 5:
                 self.queue.append(text)
@@ -285,7 +282,7 @@ class LiveSession:
             self.exact_line = self.last_move_reply()
             self.send('recall', self.exact_line)
         else:
-            self.send('text', prompt)
+            self.send('text', text if automatic else self.prompt_for(text))
 
     def event(self, event, text=''):
         solo = self.solo
@@ -378,12 +375,14 @@ class LiveSession:
             timely = monotonic() - self.started < 20
             if not fresh or not timely:
                 action = self.classify(speech)[0]
-                speaker_request = (
-                    action in ('sound', 'sound_status', 'surrender', 'clean', 'reset', 'surrender_reset')
+                independent = (
+                    action in ('sound', 'sound_status', 'surrender', 'clean', 'reset', 'surrender_reset',
+                               'pause', 'resume')
                     and timely
                     and sequence == solo.dialogue.sequence
+                    and version[0][0] == solo.command_version()[0][0]
                 )
-                if action not in ('chat', 'hint') and not speaker_request:
+                if action != 'chat' and not independent:
                     solo.dialogue.lines.append(('Hệ thống', 'Lượt đã thay đổi. Bạn nói lại nhé.'))
                     return
             if solo.hear(speech, from_live=True) is True:

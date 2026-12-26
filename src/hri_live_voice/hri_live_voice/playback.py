@@ -284,18 +284,20 @@ class ProsodyTracker:
                 + 0.05 * z_zcr
             )
             raw_score = 50.0 + composite * 24.0
-            score = int(round(max(0.0, min(100.0, raw_score))))
+            score = round(max(0.0, min(100.0, raw_score)))
             arousal = round(max(-1.0, min(1.0, composite / 1.45)), 3)
-            tag = 'hao_hung' if score >= 65 else 'tram' if score <= 35 else 'binh_thuong'
-        self._rms_baseline.append(mean_rms)
-        self._log_rms_baseline.append(log_rms)
-        self._zcr_baseline.append(mean_zcr)
-        self._cadence_baseline.append(active_ratio)
-        self._expr_baseline.append(expressiveness)
-        if mean_f0 is not None:
-            self._f0_baseline.append(mean_f0)
-        if mean_centroid is not None:
-            self._centroid_baseline.append(mean_centroid)
+            tag = 'nang_luong_cao' if score >= 65 else 'tram' if score <= 35 else 'binh_thuong'
+        # Keep short bursts of loud speech from becoming the new resting voice.
+        if not calibrated or abs(arousal) < 0.75:
+            self._rms_baseline.append(mean_rms)
+            self._log_rms_baseline.append(log_rms)
+            self._zcr_baseline.append(mean_zcr)
+            self._cadence_baseline.append(active_ratio)
+            self._expr_baseline.append(expressiveness)
+            if mean_f0 is not None:
+                self._f0_baseline.append(mean_f0)
+            if mean_centroid is not None:
+                self._centroid_baseline.append(mean_centroid)
         self._reset_utterance()
         return {
             'score': score,

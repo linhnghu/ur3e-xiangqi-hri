@@ -145,6 +145,7 @@ async def receive(session, check, controller=None, playback=None, state=None):
                     tool_pending = False
                     interrupted = True
                     if controller:
+                        controller.active = False
                         controller.muted_turn = False
                         controller.end_playback()
                         emit('interrupted')
@@ -154,6 +155,15 @@ async def receive(session, check, controller=None, playback=None, state=None):
                     controller.active = True
                     controller.has_input = True
                     emit('input', content.input_transcription.text)
+                if controller and controller.muted_turn:
+                    # cut closes the old turn. A subsequent text command may
+                    # already have reopened active for the following reply.
+                    if content.turn_complete:
+                        controller.end_playback()
+                        controller.muted_turn = False
+                        tool_pending = False
+                        emit('end')
+                    continue
                 if controller and not controller.active:
                     # A delayed response to a tool can follow an already-complete
                     # answer. Only new user input or an app prompt opens a turn.
@@ -224,6 +234,14 @@ async def receive(session, check, controller=None, playback=None, state=None):
 
 
 async def run(key, check, controller=None):
+    try:
+        await _run_sessions(key, check, controller)
+    finally:
+        if controller:
+            controller.close_commands()
+
+
+async def _run_sessions(key, check, controller):
     client = genai.Client(api_key=key, vertexai=False,
                           http_options={'api_version': 'v1beta', 'base_url': GEMINI_HOST})
     base_config = controller.config if controller else CONFIG

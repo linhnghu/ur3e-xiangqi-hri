@@ -75,7 +75,7 @@ def recent(options, version, ttl=45):
 def introduction(text):
     cleaned = text.strip()
     match = re.fullmatch(
-        r'(?:(?:chào|xin chào|hello|hi)(?: mây| bạn)?[,!…\s]+|mây ơi[,!…\s]+)?'
+        r'(?:(?:chào|xin chào|hello|hi)(?: mây| bạn)?(?: nhé| nha)?[,!…\s]+|mây ơi[,!…\s]+)?'
         r'(?P<cue>mình tên là|tôi tên là|mình tên|tôi tên|mình là|tôi là|(?:cứ )?gọi mình là)\s+'
         r'(?P<name>[^\W\d_]{2,16}(?:\s+[^\W\d_]{2,16}){0,2})'
         r'(?:\s*,[^.!…]{0,40}|\s+(?:mình\s+)?mới\s+(?:tập\s+)?chơi)?'
@@ -158,8 +158,8 @@ def local_reply(match, plain):
             return 'Đến bạn rồi.' if game.red else 'Đến mình rồi.'
         return match.status + '.'
     last = re.fullmatch(
-        r'(?:(?:vua roi|luc nay|ban nay) )?(minh|toi|to|ban|may|do|den) '
-        r'(?:(?:vua|moi|vua moi|da) )?(di|danh|chuyen|an|bat)'
+        r'(?:(?:vua roi|luc nay|ban nay) )?(?:quan )?(minh|toi|to|ban|may|do|den) '
+        r'(?:(?:vua|moi|vua moi|da) )?(di|dat|danh|chuyen|an|bat)'
         r'(?: quan)?(?: vao| o| sang)? (?:gi|o nao|dau|nuoc nao|quan nao)(?: vay| the| nhi| day| a)*',
         plain,
     )
@@ -171,6 +171,8 @@ def local_reply(match, plain):
         'tai sao',
         'sao vay',
         'sao lai di vay',
+        'vi sao di vay',
+        'tai sao di vay',
         'vi sao lai di nuoc do',
         'giai thich them',
     ):
@@ -228,7 +230,7 @@ def interpret(match, text, *, spoken=False):
             'vang',
         ):
             action = invitation
-        elif answer in (
+        elif re.fullmatch(r'(?:thoi )?khong can(?: dau)?(?: nhe| nha)?', answer) or answer in (
             'khong',
             'thoi khoi',
             'de minh tu nghi',
@@ -293,7 +295,9 @@ def interpret(match, text, *, spoken=False):
             return action, value, 'Mình sẽ ' + ('bật' if value else 'tắt') + ' loa khi kết nối Live.'
         return action, value, 'Mình bật loa rồi.' if value else 'Mình tắt loa rồi, vẫn nghe bạn nhé.'
     if action == 'leave_quiz':
-        return 'reply', None, 'Mình đang ở ván cờ rồi. ' + match.status + '.'
+        if not match.paused:
+            return 'reply', None, 'Mình đang ở ván cờ rồi. ' + match.status + '.'
+        action = 'resume'
     if action == 'reveal':
         return 'reply', None, 'Nói “Đố mình” để thử một câu trên bàn hiện tại nhé.'
     if action in ('hint', 'quiz', 'which', 'move', 'reference') and (not match.ready or not game.red):
@@ -318,6 +322,8 @@ def interpret(match, text, *, spoken=False):
         a, b = squares(value)
         return action, value, f'Từ {a} sang {b} nhé!'
     if action in ('undo', 'retry'):
+        if action == 'retry' and match.can_recover:
+            return action, None, 'Để mình kiểm tra lại tay máy và vị trí các quân nhé.'
         if match.busy or not match.synced:
             return 'reply', None, 'Mình chờ tay máy xong đã nhé.'
         if action == 'undo' and (not game.turns or game.result):
@@ -331,6 +337,7 @@ def interpret(match, text, *, spoken=False):
             return 'reply', None, 'Ván này đã kết thúc rồi. Nói “Dọn bàn” hoặc “Ván mới” để chơi tiếp nhé!'
         if (
             action in ('clean', 'reset')
+            and not match.quiz
             and not game.result
             and not game.turns
             and match.positions == match.game.positions
@@ -341,9 +348,11 @@ def interpret(match, text, *, spoken=False):
             return 'reply', None, 'Ván này đã kết thúc rồi, lúc nào rảnh muốn chơi ván mới cứ bảo mình nhé!'
         return action, None, ACK['pause']
     if action == 'resume':
-        if match.paused:
-            return action, None, ACK['resume']
         if game.result:
             return 'reply', None, 'Ván này đã kết thúc rồi. Nói “Ván mới” để bắt đầu lại nhé!'
+        if not game.red or match.pending:
+            return ('resume' if match.paused else 'reply'), None, 'Chờ mình hoàn tất nước này nhé.'
+        if match.paused:
+            return action, None, ACK['resume']
         return 'reply', None, 'Vẫn đang là lượt bạn đấy, bạn cứ thong thả đi quân nhé!'
     return action, value, ACK.get(action, '')

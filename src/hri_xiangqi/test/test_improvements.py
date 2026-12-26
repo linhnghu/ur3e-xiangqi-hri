@@ -602,10 +602,10 @@ def test_prosody_tracker_calibration_and_energy_scoring():
     assert u1 is not None and not u1['calibrated']
     assert u2 is not None and not u2['calibrated']
 
-    # Energetic, higher-pitch, continuous speech -> high score ('hao_hung').
+    # Energy is an arousal cue, independent of positive or negative sentiment.
     excited = feed_utterance(4200, 380, 20)
     assert excited is not None and excited['calibrated']
-    assert excited['score'] >= 65 and excited['tag'] == 'hao_hung'
+    assert excited['score'] >= 65 and excited['tag'] == 'nang_luong_cao'
 
     # Quiet, lower, hesitant speech -> low score ('tram').
     quiet = feed_utterance(750, 130, 22, pause_every=2)
@@ -1076,6 +1076,7 @@ def test_actor_attribution_surrender_winner_and_stale_appraisal_cancellation():
 
         m.live.reset_turn()
         m.live.send.reset_mock()
+        m.positions = m.game.positions.copy()  # The fixture committed moves directly above.
         m.hear('Cho mình đầu hàng nhé')
         assert m.game.result == 'black'
         assert m.partner.note is not None and m.partner.note.exact is True
@@ -1196,7 +1197,7 @@ def test_comprehensive_hsemotion_blendshapes_text_negation_prosody_v3_and_10_sta
     for _ in range(ProsodyTracker.END_SILENCE_FRAMES):
         res = tr.feed(bytes(1280)) or res
     assert res is not None and res['calibrated'] and res['spectral_centroid_hz'] is not None
-    assert res['score'] >= 65 and res['tag'] == 'hao_hung'
+    assert res['score'] >= 65 and res['tag'] == 'nang_luong_cao'
 
     # 4. Expanded 10-state MoodWindow + add_visual_detail + adapt + tone + DebugView dicts.
     w_det = MoodWindow()

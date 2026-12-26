@@ -2,6 +2,7 @@
 
 import math
 from dataclasses import dataclass
+from time import monotonic
 
 import numpy as np
 
@@ -119,6 +120,7 @@ class BoardVision:
         self.homography = homography
         self._projection_cache = {}
         self.latest: VisionSnapshot | None = None
+        self.seen = None
 
     def _sites_uv(self, width, height):
         if self.homography is not None:
@@ -166,6 +168,7 @@ class BoardVision:
         red_count = sum(v == 'red' for v in cells.values())
         black_count = sum(v == 'black' for v in cells.values())
         self.latest = VisionSnapshot(cells, occluded, red_count, black_count)
+        self.seen = monotonic()
         return self.latest
 
     def expected_colors(self, positions):

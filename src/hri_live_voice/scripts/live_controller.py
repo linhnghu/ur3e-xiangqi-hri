@@ -169,8 +169,20 @@ LEAD_FILLERS = frozenset(
 )
 
 
+_FILES = {'bê': 'b', 'cê': 'c', 'xê': 'c', 'dê': 'd', 'đê': 'd', 'ép': 'f', 'giê': 'g', 'hát': 'h'}
+_RANKS = {'một': '1', 'hai': '2', 'ba': '3', 'bốn': '4', 'tư': '4', 'năm': '5',
+          'sáu': '6', 'bảy': '7', 'tám': '8', 'chín': '9', 'mười': '10'}
+_SPOKEN_CELL = re.compile(rf'\b([a-i]|{"|".join(_FILES)})\s*(10|[1-9]|{"|".join(_RANKS)})\b')
+
+
 def _strip_lead_fillers(text):
-    tokens = re.findall(r'\w+', text.casefold())
+    # Compare spoken coordinates with written cells before dropping fillers like A.
+    def cell(match):
+        file, rank = match.groups()
+        return _FILES.get(file, file) + _RANKS.get(rank, rank)
+
+    text = _SPOKEN_CELL.sub(cell, text.casefold())
+    tokens = re.findall(r'\w+', text)
     i = 0
     while i < len(tokens):
         plain = ''.join(
@@ -220,6 +232,8 @@ class LiveController:
         self.player = None
         self.playback = None
         self.board_reply = None
+        self.reader = None
+        self.transport = None
         self.muted_turn = False
         self.active = False
         self.clear_echo()
@@ -266,7 +280,7 @@ class LiveController:
             if len(self.samples) < 48000:
                 self.samples.extend(data)
             return b''
-        if not target.startswith(cleaned) and not cleaned.startswith(target):
+        if not target.startswith(cleaned):
             self.samples.clear()
             return b''
         if not self.announced and cleaned:
@@ -287,15 +301,25 @@ class LiveController:
             except ProcessLookupError:
                 pass
 
+    def close_commands(self):
+        if self.transport is not None:
+            self.transport.close()
+            self.transport = self.reader = None
+
     async def commands(self, session, api, model, *, resume=False):
-        reader = asyncio.StreamReader()
         decision = None
-        transport, _ = await asyncio.get_running_loop().connect_read_pipe(
-            lambda: asyncio.StreamReaderProtocol(reader), sys.stdin.buffer)
+        # A reconnect cancels commands(), but stdin and buffered lines belong
+        # to the worker process, not to a single Gemini connection.
+        if self.reader is None:
+            reader = asyncio.StreamReader()
+            self.transport, _ = await asyncio.get_running_loop().connect_read_pipe(
+                lambda: asyncio.StreamReaderProtocol(reader),
+                os.fdopen(os.dup(sys.stdin.buffer.fileno()), 'rb', buffering=0))
+            self.reader = reader
         try:
             if not resume:
                 emit('ready')
-            while line := await reader.readline():
+            while line := await self.reader.readline():
                 msg = json.loads(line)
                 if msg['kind'] == 'board':
                     if self.board_reply is not None and not self.board_reply.done():
@@ -309,7 +333,8 @@ class LiveController:
                     if not self.sound:
                         self.silence()
                 elif msg['kind'] == 'cut':
-                    self.muted_turn = self.active
+                    self.muted_turn = self.muted_turn or self.active
+                    self.active = False
                     self.silence()
                 elif msg['kind'] == 'recall':
                     self.active = True
@@ -355,7 +380,6 @@ class LiveController:
                     await session.send_realtime_input(text=msg['value'])
             raise EOFError('Controller closed')
         finally:
-            transport.close()
             if decision:
                 decision.cancel()
                 await asyncio.gather(decision, return_exceptions=True)
