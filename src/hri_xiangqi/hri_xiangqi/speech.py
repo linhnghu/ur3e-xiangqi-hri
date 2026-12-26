@@ -458,7 +458,7 @@ def mood_report(text):
     return reported_mood(plain)
 
 
-def classify(text, game, *, spoken=False, choices=()):
+def classify(text, game, *, spoken=False, choices=(), selected=None):
     # Preserve the spoken file A and distinguish "dùng" from "đừng".
     cleaned = re.sub(r'^(?:(?:ừ|ừm|à|ờ|rồi|ok)[,\s]+)+', '', text.strip(), flags=re.IGNORECASE)
     plain = normalize(re.sub(r'\bxê\b', 'c', cleaned, flags=re.IGNORECASE)).rstrip('.,?!…')
@@ -716,6 +716,16 @@ def classify(text, game, *, spoken=False, choices=()):
             return 'clarify', None
     # Normalize the phrase before the spoken digit "tám" consumes "tâm".
     cmd = text_form(raw.replace('trung tam', 'giua'))
+    if selected:
+        if re.fullmatch(r'an (?:con|quan) (?:do|kia|nay)', cmd):
+            return 'target', selected
+        short = re.fullmatch(rf'(?:(sang|toi|den|an) )?(?:o )?({CELL})', cmd)
+        if short:
+            if short[1] == 'an' and not game.board.get(short[2], '').islower():
+                return 'target', selected
+            return 'move', selected + short[2]
+        if re.fullmatch(r'an (?:con |quan )?(?:xe|ma|phao|tot|chot|tuong|voi|si)(?: (?:o )?[A-I]\d+)?', cmd):
+            cmd = selected + ' ' + cmd
     advance = re.fullmatch(r'(?:len|tien) ma (?:ben )?(trai|phai)', cmd)
     if advance:
         return choice([
@@ -1034,6 +1044,8 @@ class XiangqiLive(LiveSession):
         facts.append(f'Vai trò: {match.role}')
         if match.dialogue.name:
             facts.append('Tên người chơi là ' + match.dialogue.name)
+        if match.selected:
+            facts.append('Bạn đang chọn quân ở ' + match.selected)
         if match.quiz:
             facts.append('Đang đố, chỉ gợi mở. ' + match.quiz.question(match.game))
         elif match.ready:
@@ -1149,6 +1161,7 @@ class XiangqiLive(LiveSession):
         story = story_summary(game)
         if story:
             data['story'] = story
+        data['selected'] = match.selected
         data['ready'] = match.ready
         data['status'] = match.status
         data['tone'] = match.tone()

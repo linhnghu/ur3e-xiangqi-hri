@@ -3,6 +3,9 @@
 import pytest
 
 from time import monotonic
+from unittest.mock import Mock
+
+from hri_xiangqi.view import View
 
 from hri_xiangqi.coach import Puzzle, explain_illegal, story_summary
 from hri_xiangqi.dialogue import introduction
@@ -126,3 +129,67 @@ def test_invitation_expiry(match):
     for reply in ["ừ, được", "ok nhé"]:
         assert match.interpret(reply)[0] == "hint"
     assert match.interpret("k can dau")[0] == "decline_nudge"
+
+
+def view_for(match):
+    v = View.__new__(View)
+    v.m = match
+    v.entry = Mock()
+    v.target = lambda event: event
+    return v
+
+
+def test_click_speech(match):
+    view = view_for(match)
+    view.click("H3")
+    assert match.live.board()["selected"] == "H3"
+    assert match.interpret("ăn mã")[1] == "H3H10"
+    for text in ["ăn con kia", "đừng đi sang E3", "sang E3?"]:
+        match.hear(text)
+        assert not match.game.history
+    match.hear("sang E3", from_live=True)
+    assert match.game.history[0] == "h3e3" and view.selected is None
+
+
+def test_click_disambiguation(match):
+    view = view_for(match)
+    match.dialogue.options = match.command_version(), monotonic(), ("B1A3", "B1C3")
+    assert match.choice_cells() == ("A3", "C3")
+    view.click("B1")
+    view.click("C3")
+    assert match.game.history[0] == "b1c3"
+
+
+def test_click_overrides_options(match):
+    view = view_for(match)
+    match.hear("pháo sang giữa")
+    assert match.choice_cells() == ("B3", "H3")
+    view.click("C1")
+    view.click("E3")
+    assert match.game.history[0] == "c1e3"
+
+
+def test_click_invalid_and_cancel(match):
+    view = view_for(match)
+    view.click("H3")
+    view.click("H9")
+    assert "H8" in match.feedback
+    match.hear("Hủy")
+    assert not view.selected and not match.game.history
+
+
+def test_real_board_flip(match):
+    import os
+    if not os.environ.get("DISPLAY"):
+        pytest.skip("Tk needs a display")
+    view = View(match)
+    try:
+        view.window.withdraw()
+        view.select("H3")
+        view.flip_board()
+        assert view.selected == "H3"
+        match.hear("sang E3", from_live=True)
+        view.flip_board()
+        assert not view.selected
+    finally:
+        view.window.destroy()

@@ -229,7 +229,9 @@ def puzzle_response(match, text, action, value):
 def interpret(match, text, *, spoken=False):
     game = match.game
     choices = match.offered_moves()
-    action, value = classify(text, game, spoken=spoken, choices=choices)
+    action, value = classify(text, game, spoken=spoken, choices=choices, selected=match.selected)
+    if action == 'target':
+        return 'reply', None, f'Bạn muốn quân {value} ăn quân ở ô nào?'
     invitation = recent(match.dialogue.invitation, match.command_version())
     if invitation and action == 'chat':
         answer = normalize(text).rstrip('.!…')

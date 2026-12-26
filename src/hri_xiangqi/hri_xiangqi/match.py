@@ -23,6 +23,7 @@ from .adaptation import (
 )
 from .coach import (
     advice,
+    explain_illegal,
     board_context,
     move_event_fact,
     opening_name,
@@ -30,7 +31,7 @@ from .coach import (
     reaction,
 )
 from .dialogue import interpret, offline_small_talk, recent
-from .game import Game, evaluate, rank_moves, reset_route
+from .game import Game, evaluate, rank_moves, reset_route, squares
 from .speech import XiangqiLive, mood_report
 
 
@@ -86,6 +87,7 @@ class Match:
         )
         self.pool = ThreadPoolExecutor(1)
         self.game = Game()
+        self._selection = None
         self.positions = self.game.positions.copy()
         self.dialogue = self.partner = Conversation(name=saved['name'])
         self.role = 'friend'
@@ -457,6 +459,26 @@ class Match:
     def reference(self):
         return recent(self.dialogue.reference, self.command_version(), ttl=120)
 
+    @property
+    def selected(self):
+        if self._selection:
+            version, cell = self._selection
+            if version == self.command_version() and self.game.board.get(cell, '').isupper():
+                return cell
+        return None
+
+    def select(self, cell):
+        if cell != self.selected:
+            self.dialogue.sequence += 1
+            self.dialogue.reference = self.dialogue.options = None
+        self._selection = (self.command_version(), cell) if cell else None
+        self.feedback = ''
+
+    def choice_cells(self):
+        pairs = [squares(move) for move in self.offered_moves()]
+        index = 1 if len({src for src, _ in pairs}) == 1 else 0
+        return tuple(dict.fromkeys(pair[index] for pair in pairs))
+
     def offered_moves(self):
         return recent(self.dialogue.options, self.command_version()) or ()
 
@@ -611,6 +633,7 @@ class Match:
         elif action in LEVELS:
             self.set_level(action, notify=False)
         elif action == 'cancel':
+            self._selection = None
             self.hint = None
             if self.analysis and self.for_hint:
                 self.analysis.cancel()
@@ -698,7 +721,9 @@ class Match:
         try:
             turn = self.game.plan(move)
         except ValueError as ex:
-            self.feedback = str(ex)
+            self.feedback = str(ex) if opponent else explain_illegal(self.game, move)
+            if not opponent:
+                self.dialogue.rejected = self.command_version(), monotonic(), self.feedback
             return
         if opponent:
             # A new report during the black transfer belongs to the next reply.
@@ -733,6 +758,7 @@ class Match:
         self.paused_total = 0.0
         self.was_paused_this_turn = self.paused
         self.feedback = ''
+        self._selection = None
         self.pending = kind, result
         self.plan = deque(steps)
         self.report_state()

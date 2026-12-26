@@ -158,9 +158,9 @@ class View:
         self.draft.trace_add('write', self.placeholder)
         self.placeholder()
         self.entry.focus_set()
-        self.selected = self.over = None
+        self.over = None
         self.flipped = False
-        self.drawn = self.lines = self.version = None
+        self.drawn = self.lines = None
         self.last_msg_count = 0
         self.refresh = 0
         self.coords = {}
@@ -308,9 +308,12 @@ class View:
         r = self.step * 0.407 + 4
         c.create_oval(x - r, y - r, x + r, y + r, fill='', outline=JADE, width=2.5, tags='hover_ring')
 
+    @property
+    def selected(self):
+        return self.m.selected
+
     def select(self, cell):
-        self.selected = cell
-        self.m.feedback = ''
+        self.m.select(cell)
 
     def click(self, event):
         m = self.m
@@ -322,24 +325,21 @@ class View:
         if m.quiz:
             if cell and cell != m.quiz.source:
                 m.hear(cell)
-        elif cell and any(cell in squares(move) for move in m.offered_moves()):
-            m.hear(cell)
-            self.selected = None
         elif not cell or cell == self.selected:
             self.select(None)
+        elif self.selected and not m.game.board.get(cell, '').isupper():
+            m.play(self.selected + cell)
+        elif cell in m.choice_cells():
+            m.hear(cell)
         elif m.game.board.get(cell, '').isupper():
             self.select(cell)
-        elif self.selected:
-            m.play(self.selected + cell)
-            if not m.feedback:
-                self.selected = None
 
     def draw(self):
         c, m = self.table, self.m
         g = m.game
         width, height = c.winfo_width(), c.winfo_height()
         phase = m.arm.stage if m.pending and m.arm else ''
-        offered = tuple(squares(move)[0] for move in m.offered_moves())
+        offered = m.choice_cells()
         key = (
             width,
             height,
@@ -544,8 +544,6 @@ class View:
             return
         self.refresh = now
         m = self.m
-        if m.command_version() != self.version:
-            self.selected, self.version = None, m.command_version()
         prompt = self.prompt()
         if prompt != self.tip.cget('text'):
             self.tip.configure(text=prompt)
