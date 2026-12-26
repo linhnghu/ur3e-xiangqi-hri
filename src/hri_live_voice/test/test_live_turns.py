@@ -139,7 +139,8 @@ def test_cut_then_automatic_line(kind):
     assert not live.origin
 
 
-def test_muted_interrupted_followed_by_text(controller, monkeypatch):
+@pytest.mark.parametrize("transcript", ["second", None])
+def test_muted_interrupted_followed_by_reply(controller, monkeypatch, transcript):
     import gemini_live_worker as worker
 
     events = []
@@ -147,15 +148,27 @@ def test_muted_interrupted_followed_by_text(controller, monkeypatch):
 
     async def messages():
         for cut in [True, False]:
-            yield SimpleNamespace(tool_call=None, server_content=SimpleNamespace(
-                interrupted=cut, input_transcription=None, model_turn=None,
-                output_transcription=None if cut else SimpleNamespace(text="second"),
-                turn_complete=not cut))
+            yield SimpleNamespace(
+                tool_call=None,
+                server_content=SimpleNamespace(
+                    interrupted=cut,
+                    input_transcription=None,
+                    model_turn=None,
+                    output_transcription=None
+                    if cut or not transcript
+                    else SimpleNamespace(text=transcript),
+                    turn_complete=not cut,
+                ),
+            )
         yield SimpleNamespace(go_away=True)
 
     controller.active = controller.muted_turn = True
-    asyncio.run(worker.receive(SimpleNamespace(receive=messages), False, controller, state={}))
-    assert ("output", "second") in events
+    asyncio.run(
+        worker.receive(SimpleNamespace(receive=messages), False, controller, state={})
+    )
+    if transcript:
+        assert ("output", "second") in events
+    assert events[-1] == ("end",)
 
 
 def test_board_timeout_is_local(controller, monkeypatch):
@@ -173,7 +186,36 @@ def test_bad_json_packets_and_blank_input():
     live.process = Mock()
     live.ready = True
     live.buffer = b""
-    live.process.stdout.read.return_value = b'null\n[]\nnot-json\n{"event":"input","text":"   "}\n'
+    live.process.stdout.read.return_value = (
+        b'null\n[]\nnot-json\n{"event":"input","text":"   "}\n'
+    )
     live.tick()
     live.event("input_end")
     assert live.ready and not live.readback
+
+
+def test_speech_check_timeout_discards_unverified_output(controller, monkeypatch):
+    import gemini_live_worker as worker
+
+    events = []
+    monkeypatch.setattr(worker, "emit", lambda *args: events.append(args))
+    controller.inspect_turn = AsyncMock(return_value={"error": "timeout"})
+
+    async def messages():
+        yield SimpleNamespace(
+            tool_call=None,
+            server_content=SimpleNamespace(
+                interrupted=False,
+                input_transcription=SimpleNamespace(text="H3 sang E3"),
+                model_turn=None,
+                output_transcription=SimpleNamespace(text="chưa xác nhận"),
+                turn_complete=True,
+            ),
+        )
+        yield SimpleNamespace(go_away=True)
+
+    asyncio.run(
+        worker.receive(SimpleNamespace(receive=messages), False, controller, state={})
+    )
+    assert events == [("input", "H3 sang E3"), ("interrupted",)]
+    assert not controller.active

@@ -65,7 +65,7 @@ _NON_NAME_WORDS = frozenset(
         'mot',
     )
 )
-_NAME_STOP_TAILS = frozenset(('nhe', 'nha', 'a', 'day', 'oi', 'ne', 'ma', 'roi', 'do', 'thoi', 'moi', 'hom'))
+_NAME_STOP_TAILS = frozenset(('nhe', 'nha', 'a', 'day', 'oi', 'ne', 'ma', 'roi', 'do', 'thoi', 'moi', 'hom', 'di'))
 
 
 def recent(options, version, ttl=45):
@@ -77,8 +77,8 @@ def introduction(text):
     cleaned = text.strip()
     match = re.fullmatch(
         r'(?:(?:chào|xin chào|hello|hi)(?: mây| bạn)?(?: nhé| nha)?[,!…\s]+|mây ơi[,!…\s]+)?'
-        r'(?P<cue>mình tên là|tôi tên là|mình tên|tôi tên|mình là|tôi là|(?:cứ )?gọi mình là)\s+'
-        r'(?P<name>[^\W\d_]{2,16}(?:\s+[^\W\d_]{2,16}){0,2})'
+        r'(?P<cue>mình tên là|tôi tên là|mình tên|tôi tên|mình là|tôi là|đổi tên mình thành|(?:cứ )?gọi mình là)\s+'
+        r'(?P<name>[^\W\d_]{2,16}(?:\s+[^\W\d_]{2,16}){0,3})'
         r'(?:\s*,[^.!…]{0,40}|\s+(?:mình\s+)?mới\s+(?:tập\s+)?chơi)?'
         r'(?:\s+(?:nhé|nha|ạ|đấy|ơi|nè))?[.!…]*',
         cleaned,
@@ -205,7 +205,7 @@ def puzzle_response(match, text, action, value):
     if action == 'reveal':
         return 'reveal', puzzle.source + puzzle.answers[0], puzzle.answer(game)
     guess = re.fullmatch(
-        rf'(?:(?:minh doan|la|chon|o|an|sang|den|tai) )*({CELL})(?: nhe| nha| a| dung khong| phai khong)?',
+        rf'(?:(?:minh doan|la|chon|quan o|o|an|sang|den|tai) )*({CELL})(?: nhe| nha| a| day| dung khong| phai khong)?',
         raw,
     )
     if guess:
@@ -244,6 +244,7 @@ def interpret(match, text, *, spoken=False):
             'ok',
             'duoc',
             'duoc day',
+            'dc day',
             'duoc do',
             'u goi y di',
             'goi y di',
@@ -255,6 +256,7 @@ def interpret(match, text, *, spoken=False):
             action = invitation
         elif re.fullmatch(r'(?:thoi )?khong can(?: dau)?(?: nhe| nha)?', answer) or answer in (
             'k can dau',
+            'ko can dau',
             'khong',
             'thoi khoi',
             'de minh tu nghi',
@@ -348,7 +350,7 @@ def interpret(match, text, *, spoken=False):
             if named and not value:
                 piece = game.board.get(named[2])
                 kinds = requested_pieces(named[1], text, spoken=spoken)
-                if piece and kinds and piece.upper() not in [k.translate(str.maketrans('HE','NB')) for k in kinds]:
+                if piece and kinds and piece.upper() not in [k.translate(str.maketrans('HE', 'NB')) for k in kinds]:
                     return 'reply', None, f'Quân ở {named[2]} đang là {NAMES[piece.upper()]}. Bạn chọn lại nhé.'
             return 'reply', value, explain_illegal(game, value)
         a, b = squares(value)
@@ -362,7 +364,7 @@ def interpret(match, text, *, spoken=False):
             return 'reply', None, 'Chờ Mây tính xong nước này nhé.'
         if match.busy or not match.synced:
             return 'reply', None, 'Mình chờ tay máy xong đã nhé.'
-        if action == 'undo' and (not game.turns or game.result):
+        if action == 'undo' and not game.turns:
             return 'reply', None, 'Chưa có lượt để hoàn tác.'
         if action == 'retry' and (game.red or game.result):
             if not game.result and not match.offline and not match.live.process:

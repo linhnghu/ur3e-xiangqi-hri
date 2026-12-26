@@ -195,9 +195,9 @@ PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 /usr/bin/python3 -m pytest -q \
   src/hri_xiangqi/test/test_xiangqi.py src/hri_xiangqi/test/test_xiangqi_dialogue.py
 ```
 
-[Báo cáo kiểm tra HRI](src/hri_xiangqi/docs/kiem-tra-hri.md) ghi nhận **331 ca pytest đạt** khi có SDK Gemini. Trong Gazebo, cả kịch bản bình thường và kịch bản gây lỗi giữa hai bước ăn quân đều trả đủ 32 quân về thế khai cuộc sau khi hoàn tác.
+[Kiểm tra HRI vòng 2](src/hri_xiangqi/docs/kiem-tra-hri-vong-2.md) ghi nhận **442 ca pytest đạt** với SDK Gemini và phiên Live giả lập. Cả ba kịch bản Gazebo đều đạt. Ván bình thường và ván có lỗi giữa hai bước ăn quân đều hoàn tác về đủ 32 quân. Khi quỹ đạo quá hạn, bộ điều khiển nhận yêu cầu hủy và ván cờ giữ nguyên lịch sử.
 
-Xem [hướng dẫn chạy toàn bộ kiểm thử](src/hri_xiangqi/docs/kiem-tra-hri.md#chạy-lại) để biên dịch bốn gói ROS 2 và chạy [kịch bản Gazebo](src/hri_ur3e_sim/test/sim_smoke.py) với `--inject-fault`. Phạm vi kiểm tra chưa bao gồm UR3e thật, phiên Gemini trực tuyến hay độ chính xác nhận diện với người dùng thực tế.
+Xem [hướng dẫn chạy lại](src/hri_xiangqi/docs/kiem-tra-hri-vong-2.md#chạy-lại) và [kết quả vòng 1](src/hri_xiangqi/docs/kiem-tra-hri.md). Các kết quả này chưa xác nhận vận hành trên UR3e thật, hội thoại Gemini trực tuyến hay độ chính xác nhận diện với người chơi thực tế.
 
 ## Giấy phép
 

@@ -130,10 +130,13 @@ class BlendshapeTracker:
     def update(self, blendshapes) -> dict:
         if not blendshapes:
             return {'fatigue': 0.0, 'focus': 0.0, 'smile_boost': 0.0, 'surprise_boost': 0.0}
-        if isinstance(blendshapes, dict):
-            scores = {str(k): float(v) for k, v in blendshapes.items()}
-        else:
-            scores = {str(getattr(c, 'category_name', '')): float(getattr(c, 'score', 0.0)) for c in blendshapes}
+        try:
+            if isinstance(blendshapes, dict):
+                scores = {str(k): float(v) for k, v in blendshapes.items()}
+            else:
+                scores = {str(getattr(c, 'category_name', '')): float(getattr(c, 'score', 0.0)) for c in blendshapes}
+        except (TypeError, ValueError, OverflowError):
+            return self.update(None)
         if not all(np.isfinite(v) for v in scores.values()):
             return self.update(None)
         blink = min(scores.get('eyeBlinkLeft', 0.0), scores.get('eyeBlinkRight', 0.0))

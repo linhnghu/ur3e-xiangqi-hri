@@ -312,8 +312,12 @@ class View:
     def selected(self):
         return self.m.selected
 
-    def select(self, cell):
+    @selected.setter
+    def selected(self, cell):
         self.m.select(cell)
+
+    def select(self, cell):
+        self.selected = cell
 
     def click(self, event):
         m = self.m

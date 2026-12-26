@@ -87,6 +87,8 @@ def _directional_pair(text, cells):
     middle, tail = (part.strip() for part in match.groups())
     if re.search(r'\bbi\b', middle) and re.match(r'(?:co )?(?:an|bat|xoi|dop)\b', tail):
         return b + a
+    if not middle and re.search(r'\b(?:so sanh|nao|khac nhau|hon)\b', raw):
+        return None
     if not middle or re.fullmatch(
         r'(?:(?:co|di|co the|duoc|nen) )*(?:sang|toi|den|an|xoi|bat|dop|->|→|-)'
         r'(?: (?:duoc|con|quan|o|tai|xe|ma|ngua|phao|tot|chot|si|tuong|den|do))*', middle
@@ -293,7 +295,6 @@ def _mentioned_moves(game, text):
     """Collect legal moves, allowing the verified cannon screen between two cells."""
     if not text or not game.red:
         return set()
-    cells = coordinates(text)
     raw = PAIR.sub(r'\1 \2', text_form(text).upper())
     refs = list(re.finditer(rf'\b{CELL}\b', raw))
     found = set()
@@ -301,9 +302,12 @@ def _mentioned_moves(game, text):
         pair = _directional_pair(raw[first.start():], (first[0], second[0]))
         if pair in game.legal:
             found.add(pair)
-    for src, pivot, dst in zip(cells, cells[1:], cells[2:], strict=False):
+    for first, middle, last in zip(refs, refs[1:], refs[2:], strict=False):
+        src, pivot, dst = first[0], middle[0], last[0]
         if (game.board.get(src) == 'C' and dst in game.board and src + dst in game.legal
-                and screen(game, src, dst) == pivot):
+                and screen(game, src, dst) == pivot
+                and re.search(r'\b(?:NGOI|QUA)\b', raw[first.end():middle.start()])
+                and re.search(r'\b(?:AN|BAT|XOI|DOP|CHEM)\b', raw[middle.end():last.start()])):
             found.add(src + dst)
     tokens = re.findall(r'\w+', normalize(text))
     words = ' '.join({**NUMBERS, 'tu': '4'}.get(w, w) for w in tokens)
@@ -461,6 +465,7 @@ def mood_report(text):
 def classify(text, game, *, spoken=False, choices=(), selected=None):
     # Preserve the spoken file A and distinguish "dùng" from "đừng".
     cleaned = re.sub(r'^(?:(?:ừ|ừm|à|ờ|rồi|ok)[,\s]+)+', '', text.strip(), flags=re.IGNORECASE)
+    cleaned = re.sub(r'[\U0001F600-\U0001F64F]+$', '', cleaned).rstrip()
     plain = normalize(re.sub(r'\bxê\b', 'c', cleaned, flags=re.IGNORECASE)).rstrip('.,?!…')
     # Live may punctuate the wake phrase as a separate sentence.
     plain = re.sub(r'^may oi[.!?…]+\s*', 'may oi ', plain)
@@ -510,6 +515,7 @@ def classify(text, game, *, spoken=False, choices=(), selected=None):
         'do nua',
         'ra cau do',
         'cau khac',
+        'do cau khac',
         'them cau nua',
         'do tiep',
         'do minh mot cau',
@@ -523,6 +529,7 @@ def classify(text, game, *, spoken=False, choices=(), selected=None):
         'thoat do',
         'dung do',
         'quay lai van co',
+        'quay lai choi',
         'choi tiep',
         'thoi khong do nua',
     ):
@@ -533,9 +540,13 @@ def classify(text, game, *, spoken=False, choices=(), selected=None):
         return 'quiet', True
     if raw in ('bat binh luan', 'noi chuyen tiep', 'binh luan tiep'):
         return 'quiet', False
+    role = re.fullmatch(
+        r'(?:chuyen sang )?(?:dong vai|vai|che do|lam) (huan luyen vien|ban be|doi thu)', raw
+    )
+    if role:
+        return 'role', {'huan luyen vien': 'coach', 'ban be': 'friend', 'doi thu': 'rival'}[role[1]]
     if raw in (
-        'lam huan luyen vien',
-        'che do huan luyen vien',
+        'day minh choi',
         'lam thay',
         'chi minh choi',
         'vua choi vua chi minh',
@@ -546,15 +557,13 @@ def classify(text, game, *, spoken=False, choices=(), selected=None):
     if raw in (
         'choi kich tinh',
         'treu nhau chut cho vui',
-        'vai doi thu',
-        'che do doi thu',
     ):
         return 'role', 'rival'
     if raw in (
         'noi chuyen binh thuong',
         'noi chuyen binh thuong thoi',
-        'vai ban be',
         'choi kieu ban be',
+        'choi nhu ban be',
     ):
         return 'role', 'friend'
     sound = sound_request(raw)
@@ -647,8 +656,11 @@ def classify(text, game, *, spoken=False, choices=(), selected=None):
     ):
         raw = re.sub(r'\b(xe|ma|phao|tot|chot|tuong|voi|si) sau\b', r'\1 hau', raw, count=1)
     raw = re.sub(r'\bngua\b', 'ma', raw)
-    raw = re.sub(r'\b(?:xoi|dop|bat)\b', 'an', raw)
-    raw = re.sub(r'^p([1-9]) b([1-9])$', r'phao \1 binh \2', raw)
+    raw = re.sub(r'^tinh(?= ?[1-9] )', 'voi', raw)
+    raw = re.sub(r'\b(?:xoi|dop|bat|chem)\b', 'an', raw)
+    raw = re.sub(r'^p([1-9]) ?b([1-9])$', r'phao \1 binh \2', raw)
+    raw = re.sub(r'^m([1-9]) ?t([1-9])$', r'ma \1 tien \2', raw)
+    raw = re.sub(r'\b(binh|tien|thoai) lam$', r'\1 5', raw)
     # Parse traditional Vietnamese notation before coordinate commands.
     words = ' '.join({**NUMBERS, 'tu': '4'}.get(w, w) for w in raw.split())
     tandem = re.fullmatch(
@@ -778,6 +790,8 @@ def classify(text, game, *, spoken=False, choices=(), selected=None):
                 if src_word
                 else None
             )
+            if src_cell and src_kinds and game.board.get(src_cell) not in src_kinds:
+                return 'move', None
             victim_kinds = {
                 k.translate(str.maketrans('HE', 'NB'))
                 for k in requested_pieces(victim_word, text, spoken=spoken)

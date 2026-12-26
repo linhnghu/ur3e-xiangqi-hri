@@ -10,6 +10,7 @@ from time import monotonic
 from hri_live_voice.player import LEVELS
 from hri_ur3e_sim.layout import Transfer, after
 
+from . import MAX_MESSAGE_CHARS
 from .adaptation import (
     MAX_ELO,
     MIN_ELO,
@@ -496,7 +497,7 @@ class Match:
         text = text.strip()
         if not text:
             return
-        if len(text) > 300 or re.search(r'sk-|aq\.ab|aiza[\w-]{8,}', text, re.I):
+        if len(text) > MAX_MESSAGE_CHARS or re.search(r'sk-|aq\.ab|aiza[\w-]{8,}', text, re.I):
             self.feedback = 'Tin nhắn quá dài hoặc chứa khóa truy cập.'
             return
         action, value, line = ('chat', text, '') if chat else self.interpret(text, spoken=from_live)
@@ -613,6 +614,8 @@ class Match:
         elif action == 'role':
             self.role = value
         elif action == 'which':
+            if self.selected and any(squares(move)[0] != self.selected for move in value):
+                self._selection = None
             self.hint = None
             self.dialogue.options = self.command_version(), monotonic(), value
         elif action in ('quiz', 'leave_quiz', 'solved', 'reveal'):

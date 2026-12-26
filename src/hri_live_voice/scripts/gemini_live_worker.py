@@ -98,7 +98,6 @@ async def receive(session, check, controller=None, playback=None, state=None):
     total = 0
     label = None
     tool_pending = False
-    interrupted = False
 
     def close_turn(event):
         # The SDK can finish a cut after the next command is already active.
@@ -150,7 +149,6 @@ async def receive(session, check, controller=None, playback=None, state=None):
                         state['go_away'] = True
                         return
                 if controller and message.tool_call:
-                    interrupted = False
                     await controller.tool(session, message.tool_call)
                     tool_pending = True
                 content = message.server_content
@@ -163,12 +161,10 @@ async def receive(session, check, controller=None, playback=None, state=None):
                     player = None
                     label = None
                     tool_pending = False
-                    interrupted = True
                     if controller:
                         close_turn('interrupted')
                     continue
                 if controller and content.input_transcription and content.input_transcription.text:
-                    interrupted = False
                     controller.active = True
                     controller.has_input = True
                     emit('input', content.input_transcription.text)
@@ -187,11 +183,15 @@ async def receive(session, check, controller=None, playback=None, state=None):
                         and (content.model_turn or content.output_transcription)):
                     # A model can begin answering without calling read_board.
                     # Apply the same speech guard. This never commits a move.
-                    await controller.inspect_turn('check_input')
+                    result = await controller.inspect_turn('check_input')
+                    if 'error' in result:
+                        # Never play an unchecked response or commit partial speech.
+                        tool_pending = False
+                        close_turn('interrupted')
+                        continue
                 for name, transcript in (('Bạn', content.input_transcription),
                                          ('Gemini', content.output_transcription)):
                     if transcript and transcript.text:
-                        interrupted = False
                         if controller:
                             if name == 'Gemini':
                                 tool_pending = False
@@ -215,7 +215,7 @@ async def receive(session, check, controller=None, playback=None, state=None):
                             await play(controller.echo_chunk(blob.data))
                         else:
                             await play(blob.data)
-                if controller and content.turn_complete and not interrupted:
+                if controller and content.turn_complete:
                     # Gemini can close the tool call turn before speaking its answer.
                     if tool_pending and controller.echo:
                         controller.finish_input()

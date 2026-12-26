@@ -8,6 +8,8 @@ from pathlib import Path
 
 from hri_live_voice.player import ExpressionWindow, normalize
 
+from . import MAX_MESSAGE_CHARS
+
 MIN_ELO, INITIAL_ELO, MAX_ELO = 600, 1200, 2600
 MAX_STEP_DELTA = 120
 WINDOW = 15
@@ -225,6 +227,7 @@ def speech_sentiment_details(text, *, use_onnx=True):
     """Analyze Vietnamese conversational affect with negation-aware lexicon + optional INT8 ONNX."""
     if not text or not isinstance(text, str):
         return None
+    text = text.strip()[:MAX_MESSAGE_CHARS]
     plain = normalize(text).rstrip('.,?!…').strip()
     if not plain or re.match(r'^(?:ban|may) co ', plain) or _NEUTRAL_CMD_RE.fullmatch(plain):
         return None
@@ -235,6 +238,7 @@ def speech_sentiment_details(text, *, use_onnx=True):
     # reactions elsewhere in the sentence, but do not infer mood from the fact.
     filtered = re.sub(
         r'\b(?:(?:bi|vua bi) (?:an|bat)|(?:cua )?(?:ban|may|doi thu|den) (?:chet|sai)|'
+        r'(?:ban|may|doi thu|den) (?:vua )?an roi|song xe doat soai|tuong xuat cung|phao dau ma doi|'
         r'(?:bat|an) chet (?:con |quan )?(?:ma|phao|xe|tot|si|tuong))\b', '…', plain
     )
     factual = masked != text.casefold() or filtered != plain

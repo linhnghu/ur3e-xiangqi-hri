@@ -7,6 +7,8 @@ from threading import Lock
 
 import numpy as np
 
+from . import MAX_MESSAGE_CHARS
+
 # Dynamic mapping covering both UIT-VSMEC (7 classes) and GoEmotions (28 classes).
 _LABEL_MAP = {
     # UIT-VSMEC 7 classes
@@ -113,8 +115,9 @@ class TextEmotionClassifier:
     def predict(self, text: str) -> dict | None:
         if not text or not isinstance(text, str):
             return None
-        cleaned = text.strip()
-        if len(cleaned) < 2:
+        # Match the game's input budget before tokenizing long ASR transcripts.
+        cleaned = text.strip()[:MAX_MESSAGE_CHARS]
+        if len(cleaned) < 2 or not any(c.isalpha() for c in cleaned):
             return None
         if not self._ensure_loaded():
             return None
