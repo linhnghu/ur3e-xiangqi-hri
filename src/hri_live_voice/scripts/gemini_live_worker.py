@@ -109,12 +109,17 @@ async def receive(session, check, controller=None, playback=None, state=None):
             if controller:
                 controller.player = player
         try:
-            player.stdin.write(data)
-            if controller:
-                controller.audible = True
-            if playback is not None:
-                playback.played(data)
-            await player.stdin.drain()
+            # Apply pipe backpressure before queuing another 100 ms.
+            for offset in range(0, len(data), 4800):
+                if controller and (not controller.sound or controller.muted_turn):
+                    break
+                block = data[offset:offset + 4800]
+                player.stdin.write(block)
+                if controller:
+                    controller.audible = True
+                if playback is not None:
+                    playback.played(block)
+                await player.stdin.drain()
         except (BrokenPipeError, ConnectionResetError):
             if not controller or (controller.sound and not controller.muted_turn):
                 raise

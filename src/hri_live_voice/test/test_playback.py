@@ -122,3 +122,14 @@ def test_echo_is_subtracted_during_double_talk(guard, similar_syllables):
     mixture = speech + 0.32 * echo[start : start + 640]
     recovered = np.frombuffer(playback.filter_mic(pcm(mixture)), dtype='<i2')
     assert np.linalg.norm(recovered - speech) < 0.12 * np.linalg.norm(speech)
+
+
+@pytest.mark.parametrize("frames", [70, 125])
+def test_burst_retains_current_audio(guard, frames):
+    playback, clock = guard
+    speaker, ref = samples(80, frames)
+    playback.played(speaker)
+    clock[0] += 0.08
+    for offset in range(0, len(ref), 640):
+        assert playback.filter_mic(pcm(ref[offset:offset+640] * 0.25)) == bytes(1280)
+        clock[0] += 0.04

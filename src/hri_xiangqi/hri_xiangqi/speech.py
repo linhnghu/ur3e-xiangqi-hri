@@ -75,12 +75,35 @@ def coordinates(text):
     return re.findall(rf'\b{CELL}\b', raw)
 
 
+def _directional_pair(text, cells):
+    """Only an explicit relation gives two mentioned squares a direction."""
+    if len(cells) != 2:
+        return None
+    a, b = cells
+    raw = PAIR.sub(r'\1 \2', text_form(text).upper()).lower()
+    match = re.search(rf'\b{a.lower()}\b(.*?)\b{b.lower()}\b(.*)', raw)
+    if not match:
+        return None
+    middle, tail = (part.strip() for part in match.groups())
+    if re.search(r'\bbi\b', middle) and re.match(r'(?:co )?(?:an|bat|xoi|dop)\b', tail):
+        return b + a
+    if not middle or re.fullmatch(
+        r'(?:(?:co|di|co the|duoc|nen) )*(?:sang|toi|den|an|xoi|bat|dop|->|→|-)'
+        r'(?: (?:duoc|con|quan|o|tai|xe|ma|ngua|phao|tot|chot|si|tuong|den|do))*', middle
+    ):
+        return a + b
+    return None
+
+
 def discussed(game, text):
     if not game.red or game.result:
         return ''
     cells = coordinates(text)
     if len(cells) == 2:
-        move = ''.join(cells)
+        move = _directional_pair(text, cells)
+        if not move:
+            return ''
+        cells = squares(move)
         if move not in game.legal:
             return f'KHÔNG HỢP LỆ ({move}): ' + explain_illegal(game, move)
         if move in ('H3E3', 'B3E3') and not game.turns:
@@ -271,7 +294,13 @@ def _mentioned_moves(game, text):
     if not text or not game.red:
         return set()
     cells = coordinates(text)
-    found = {a + b for a, b in itertools.pairwise(cells) if a + b in game.legal}
+    raw = PAIR.sub(r'\1 \2', text_form(text).upper())
+    refs = list(re.finditer(rf'\b{CELL}\b', raw))
+    found = set()
+    for first, second in itertools.pairwise(refs):
+        pair = _directional_pair(raw[first.start():], (first[0], second[0]))
+        if pair in game.legal:
+            found.add(pair)
     for src, pivot, dst in zip(cells, cells[1:], cells[2:], strict=False):
         if (game.board.get(src) == 'C' and dst in game.board and src + dst in game.legal
                 and screen(game, src, dst) == pivot):
@@ -1075,9 +1104,10 @@ class XiangqiLive(LiveSession):
         game = self.solo.game
         suggestions = _mentioned_moves(game, answer)
         move = None
-        if len(asked_cells) == 2 and ''.join(asked_cells) in game.legal:
-            if not suggestions or suggestions == {''.join(asked_cells)}:
-                move = ''.join(asked_cells)
+        pair = _directional_pair(question, asked_cells)
+        if pair in game.legal:
+            if not suggestions or suggestions == {pair}:
+                move = pair
         elif len(asked_cells) <= 1 and len(suggestions) == 1:
             candidate = next(iter(suggestions))
             if not asked_cells or asked_cells[0] in squares(candidate):

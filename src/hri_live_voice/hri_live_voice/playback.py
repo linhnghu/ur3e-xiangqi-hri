@@ -55,12 +55,14 @@ class PlaybackGuard:
         reference = np.empty(2 * len(triplets), dtype=np.float32)
         reference[::2] = triplets[:, 0]
         reference[1::2] = (triplets[:, 1] + triplets[:, 2]) / 2
-        self._reference = np.concatenate((self._reference, reference))[-self.HISTORY :]
+        # HISTORY limits past samples only. Future samples are still waiting in pacat.
+        retain = self.HISTORY + int(max(0, self._until - now) * self.RATE)
+        self._reference = np.concatenate((self._reference, reference))[-retain:]
 
     def filter_mic(self, pcm):
         now = monotonic()
         ahead = self._until - now
-        if not pcm:
+        if not pcm or len(pcm) % 2:
             return pcm
         if ahead < -self.TAIL:
             if self._reference.size:
