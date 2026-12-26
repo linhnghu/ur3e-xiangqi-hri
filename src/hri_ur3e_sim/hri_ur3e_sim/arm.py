@@ -3,7 +3,7 @@
 import json
 import os
 from abc import ABC, abstractmethod
-from math import dist
+from math import dist, isfinite
 from time import monotonic
 from uuid import uuid4
 
@@ -41,6 +41,26 @@ def verified(scene, positions):
     return True
 
 
+def _valid_scene(frame):
+    def number(value):
+        return type(value) in (int, float) and isfinite(value)
+
+    def vector(value, size):
+        return isinstance(value, list) and len(value) == size and all(map(number, value))
+
+    return (
+        isinstance(frame, dict)
+        and number(frame.get('t'))
+        and isinstance(frame.get('ack'), str)
+        and isinstance(frame.get('held'), str)
+        and (not frame['held'] or frame['held'] in TILES)
+        and vector(frame.get('tip'), 3)
+        and isinstance(frame.get('pieces'), dict)
+        and frame['pieces'].keys() == TILES.keys()
+        and all(vector(xyz, 4) for xyz in frame['pieces'].values())
+    )
+
+
 class ArmBackend(ABC):
     """Common non-blocking interface for simulated and physical UR3e arms."""
 
@@ -48,6 +68,63 @@ class ArmBackend(ABC):
     task = None
     stage: str = ''
     speed: float = 1.0
+    goal_pending = False
+
+    def _terminal(self, future):
+        # A cancellation acknowledgement alone does not mean motion has stopped.
+        if not future.cancelled() and not future.exception():
+            if future.result().status in (4, 5, 6):
+                self.goal_pending = False
+
+    def _cancel_late(self, sent):
+        if sent.cancelled() or sent.exception():
+            return
+        handle = sent.result()
+        if not handle.accepted:
+            self.goal_pending = False
+            return
+        try:
+            handle.get_result_async().add_done_callback(self._terminal)
+        finally:
+            handle.cancel_goal_async()
+
+    def _run_goal(self, goal, seconds):
+        if self.goal_pending:
+            raise ValueError('Chưa xác nhận quỹ đạo trước đã kết thúc.')
+        sent = self.client.send_goal_async(goal)
+        self.goal_pending = True
+        try:
+            yield from self.until(sent.done, 3, 'Không nhận được phản hồi quỹ đạo.')
+        except (ValueError, GeneratorExit):
+            sent.add_done_callback(self._cancel_late)
+            raise
+        handle = sent.result()
+        if not handle.accepted:
+            self.goal_pending = False
+            raise ValueError('Bộ điều khiển từ chối quỹ đạo.')
+        response = None
+        try:
+            response = handle.get_result_async()
+            yield from self.until(response.done, seconds, 'Quá thời gian thực hiện quỹ đạo.')
+            result = response.result()
+            if result.status in (4, 5, 6):
+                self.goal_pending = False
+            if result.status != 4 or result.result.error_code:
+                raise ValueError('UR3e dừng trước đích. ' + result.result.error_string)
+        finally:
+            if self.goal_pending:
+                try:
+                    handle.cancel_goal_async()
+                finally:
+                    if response is not None:
+                        response.add_done_callback(self._terminal)
+
+    def until(self, predicate, seconds, message):
+        deadline = monotonic() + seconds
+        while not predicate():
+            if monotonic() >= deadline:
+                raise ValueError(message)
+            yield
 
     @abstractmethod
     def ready(self, positions) -> bool:
@@ -96,7 +173,12 @@ class SimArm(ArmBackend):
         node.create_subscription(JointState, '/joint_states', self.observe_joints, 1)
 
     def observe(self, msg):
-        frame = json.loads(msg.data)
+        try:
+            frame = json.loads(msg.data)
+            if not _valid_scene(frame):
+                return
+        except (TypeError, ValueError, OverflowError, RecursionError):
+            return
         if self.scene and frame['t'] < self.scene['t']:
             self.error = 'Đồng hồ mô phỏng đã đặt lại. Mở lại ván.'
         self.scene, self.seen = frame, monotonic()
@@ -110,7 +192,7 @@ class SimArm(ArmBackend):
 
     def recover(self, positions):
         if (
-            self.task is not None
+            self.goal_pending or self.task is not None
             or not self.scene
             or not self.client.server_is_ready()
             or not self.valve.get_subscription_count()
@@ -129,7 +211,7 @@ class SimArm(ArmBackend):
 
     def ready(self, positions):
         return (
-            not self.error
+            not self.goal_pending and not self.error
             and self.task is None
             and self.client.server_is_ready()
             and self.valve.get_subscription_count()
@@ -151,6 +233,7 @@ class SimArm(ArmBackend):
             return None
         try:
             if self.error or monotonic() - self.seen > 2:
+                self.task.close()
                 raise ValueError(self.error or 'Mất dữ liệu Gazebo')
             next(self.task)
         except StopIteration:
@@ -163,13 +246,6 @@ class SimArm(ArmBackend):
             self.task = None
             self.node.get_logger().error(self.error)
             return False
-
-    def until(self, predicate, seconds, message):
-        deadline = monotonic() + seconds
-        while not predicate():
-            if monotonic() >= deadline:
-                raise ValueError(message)
-            yield
 
     def go(self, *path):
         from rclpy.duration import Duration
@@ -196,17 +272,7 @@ class SimArm(ArmBackend):
         if not goal.trajectory.points:
             self.pose = end
             return
-        elapsed = lead + profile[-1][3]
-        sent = self.client.send_goal_async(goal)
-        yield from self.until(sent.done, 3, 'Không nhận được phản hồi quỹ đạo.')
-        handle = sent.result()
-        if not handle.accepted:
-            raise ValueError('Bộ điều khiển từ chối quỹ đạo.')
-        response = handle.get_result_async()
-        yield from self.until(response.done, elapsed * 4 + 3, 'Quá thời gian thực hiện quỹ đạo.')
-        result = response.result()
-        if result.status != 4 or result.result.error_code:
-            raise ValueError('UR3e dừng trước đích. ' + result.result.error_string)
+        yield from self._run_goal(goal, (lead + profile[-1][3]) * 4 + 3)
         yield from self.until(
             lambda: dist(self.scene['tip'], end) < 0.0006, 1.5, 'Đầu hút chưa tới đích.'
         )
@@ -308,7 +374,7 @@ class UrDriverArm(ArmBackend):
         now = monotonic()
         seen = getattr(self.vision, 'seen', None)
         if (
-            self.task is not None or not self.error or self.recovery_check is None
+            self.goal_pending or self.task is not None or not self.error or self.recovery_check is None
             or self.joints_seen is None or not 0 <= now - self.joints_seen < 1
             or self.actual_joints is None or seen is None or not 0 <= now - seen < 1.5
         ):
@@ -331,7 +397,7 @@ class UrDriverArm(ArmBackend):
 
     def ready(self, positions):
         return (
-            not self.error
+            not self.goal_pending and not self.error
             and self.task is None
             and self.actual_joints is not None
             and self.client.server_is_ready()
@@ -390,6 +456,8 @@ class UrDriverArm(ArmBackend):
             yield
 
     def _move(self, *path):
+        if not path:
+            return
         from rclpy.duration import Duration
         from trajectory_msgs.msg import JointTrajectoryPoint
 
@@ -408,24 +476,9 @@ class UrDriverArm(ArmBackend):
                     time_from_start=Duration(seconds=lead + t).to_msg(),
                 )
             )
-        sent = self.client.send_goal_async(goal)
-        deadline = monotonic() + 3.0
-        while not sent.done():
-            if monotonic() >= deadline:
-                raise ValueError('UR3e không phản hồi lệnh quỹ đạo.')
-            yield
-        handle = sent.result()
-        if not handle.accepted:
-            raise ValueError('UR3e từ chối quỹ đạo.')
-        res_future = handle.get_result_async()
-        limit = monotonic() + (lead + profile[-1][3]) * 4 + 3.0
-        while not res_future.done():
-            if monotonic() >= limit:
-                raise ValueError('Quá thời gian chạy quỹ đạo UR3e.')
-            yield
-        res = res_future.result()
-        if res.status != 4 or res.result.error_code:
-            raise ValueError('UR3e dừng trước đích: ' + res.result.error_string)
+        if not goal.trajectory.points:
+            return
+        yield from self._run_goal(goal, (lead + profile[-1][3]) * 4 + 3)
         self.pose = path[-1]
 
     def tick(self):

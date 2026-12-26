@@ -179,6 +179,8 @@ class BoardVision:
         return board
 
     def matches_board(self, positions) -> bool:
+        if self.seen is None or not 0 <= monotonic() - self.seen < 1.5:
+            return False
         if self.latest is None or self.latest.occluded:
             return False
         expected = self.expected_colors(positions)

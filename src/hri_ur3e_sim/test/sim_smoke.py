@@ -13,7 +13,9 @@ from hri_xiangqi.match import Match
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--inject-fault', action='store_true', help='Stop before the second capture transfer')
+    faults = parser.add_mutually_exclusive_group()
+    faults.add_argument('--inject-fault', action='store_true', help='Stop before the second capture transfer')
+    faults.add_argument('--inject-timeout', action='store_true', help='Expire an accepted Gazebo goal')
     args = parser.parse_args()
     assert os.getenv('ROS_DOMAIN_ID') == '154' and os.getenv('ROS_LOCALHOST_ONLY') == '1'
     rclpy.init()
@@ -34,6 +36,17 @@ def main():
 
     try:
         wait(lambda: game.ready, 25)
+        if args.inject_timeout:
+            original = arm._run_goal
+            arm._run_goal = lambda goal, seconds: original(goal, 0)
+            game.hear('B3 sang B10')
+            wait(lambda: game.failed, expect_fault=True)
+            assert 'Quá thời gian' in arm.error and not game.game.history
+            assert not arm.ready(game.positions)
+            wait(lambda: not arm.goal_pending, seconds=8, expect_fault=True)
+            assert not game.game.history and not arm.scene['held']
+            print('PASS · goal hết hạn đã kết thúc, không ghi nước đi.')
+            return
         game.hear('Đố mình')
         game.hear('B8')
         game.hear('B10')
