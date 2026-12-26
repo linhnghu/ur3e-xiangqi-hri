@@ -65,7 +65,8 @@ def head_pose_engaged(face) -> bool:
     rx, _ry, lx, _ly, nx, _ny = (float(v) for v in face[4:10])
     eye_dist = abs(lx - rx)
     if eye_dist < 4.0:
-        return True
+        # A tiny face has no reliable yaw. A large one can still be in profile.
+        return face[2] < 24 or abs(nx - (rx + lx) / 2) <= face[2] * 0.2
     eye_mid_x = 0.5 * (rx + lx)
     yaw_ratio = abs(nx - eye_mid_x) / eye_dist
     return yaw_ratio <= 0.65
@@ -92,7 +93,7 @@ class BaselineCalibrator:
         if probs.size < 7 or total <= 0.0 or not np.isfinite(probs).all():
             return
         norm = probs / total
-        if (norm[neutral_idx] >= 0.25 or norm[sad_idx] >= 0.25) and norm[happy_idx] < 0.60:
+        if norm[neutral_idx] >= 0.35 and norm[neutral_idx] >= max(norm[sad_idx], norm[happy_idx], norm[angry_idx]):
             self._samples.append((norm[neutral_idx], norm[sad_idx], norm[angry_idx]))
             if self.ready:
                 mean = np.mean(self._samples, axis=0)
@@ -133,6 +134,8 @@ class BlendshapeTracker:
             scores = {str(k): float(v) for k, v in blendshapes.items()}
         else:
             scores = {str(getattr(c, 'category_name', '')): float(getattr(c, 'score', 0.0)) for c in blendshapes}
+        if not all(np.isfinite(v) for v in scores.values()):
+            return self.update(None)
         blink = min(scores.get('eyeBlinkLeft', 0.0), scores.get('eyeBlinkRight', 0.0))
         jaw_open = scores.get('jawOpen', 0.0)
         brow_down = 0.5 * (scores.get('browDownLeft', 0.0) + scores.get('browDownRight', 0.0))
@@ -142,7 +145,7 @@ class BlendshapeTracker:
         frown = 0.5 * (scores.get('mouthFrownLeft', 0.0) + scores.get('mouthFrownRight', 0.0))
 
         self._blinks.append(1.0 if blink > 0.55 else 0.0)
-        self._yawns.append(1.0 if jaw_open > 0.45 and smile < 0.35 else 0.0)
+        self._yawns.append(1.0 if jaw_open >= 0.65 and smile < 0.35 else 0.0)
         focused_frame = 1.0 if (0.18 <= brow_down <= 0.65 and smile < 0.30 and frown < 0.35) else 0.0
         self._focus.append(focused_frame)
         if len(self._blinks) > self.window:
@@ -151,8 +154,12 @@ class BlendshapeTracker:
             self._focus = self._focus[-self.window :]
 
         perclos = float(sum(self._blinks) / max(1, len(self._blinks)))
-        yawn_rate = float(sum(self._yawns) / max(1, len(self._yawns)))
-        fatigue = max(0.0, min(1.0, perclos * 0.85 + min(1.0, yawn_rate * 2.5) * 0.65))
+        # Isolated mouth openings during speech do not make a sustained yawn.
+        sustained = all(self._yawns[-min(8, self.window):])
+        yawn_rate = sum(self._yawns) / self.window if sustained else 0.0
+        fatigue = 0.0
+        if len(self._blinks) == self.window:
+            fatigue = min(1.0, perclos * 0.85 + min(1.0, yawn_rate * 2.5) * 0.65)
         focus = float(sum(self._focus) / max(1, len(self._focus)))
         return {
             'fatigue': round(fatigue, 3),
@@ -473,7 +480,11 @@ class ExpressionClassifier:
         names6 = ('cang_thang', 'lo_lang', 'vui', 'binh_thuong', 'buon', 'ngac_nhien')
         winner = int(np.argmax(ens))
         confidence = float(ens[winner])
-        if bs['fatigue'] >= 0.45:
+        margin = confidence - float(np.partition(ens, -2)[-2])
+        if np.argmax(h6) != np.argmax(m6) and margin < 0.10:
+            label = UNKNOWN
+            confidence = valence = arousal = 0.0
+        elif bs['fatigue'] >= 0.45:
             label = 'met_moi'
             valence = min(valence, -0.35)
             arousal = min(arousal, -0.70)
@@ -508,6 +519,11 @@ class ExpressionClassifier:
     def classify(self, frame):
         self.nose_y = None
         self.engaged = True
+        self.last_detail = dict(label=UNKNOWN, confidence=0.0, valence=0.0, arousal=0.0,
+                                fatigue=0.0, focus=0.0, backend=self.backend)
+        if (not isinstance(frame, np.ndarray) or not frame.size or frame.dtype != np.uint8
+                or frame.ndim != 3 or frame.shape[2] != 3):
+            return UNKNOWN
         height, width = frame.shape[:2]
         scale = min(320 / width, 320 / height)
         resized = cv2.resize(frame, (max(1, round(width * scale)), max(1, round(height * scale))))
@@ -516,15 +532,6 @@ class ExpressionClassifier:
         _, faces = self.detector.detect(image)
         primary = select_primary_face(faces, resized.shape[1], resized.shape[0])
         if primary is None:
-            self.last_detail = {
-                'label': UNKNOWN,
-                'confidence': 0.0,
-                'valence': 0.0,
-                'arousal': 0.0,
-                'fatigue': 0.0,
-                'focus': 0.0,
-                'backend': self.backend,
-            }
             return UNKNOWN
         self.nose_y = float(primary[9]) / resized.shape[0]
         self.engaged = head_pose_engaged(primary)

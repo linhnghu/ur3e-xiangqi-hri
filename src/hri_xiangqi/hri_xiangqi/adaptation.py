@@ -195,7 +195,7 @@ _SENTIMENT_CUES = (
     (
         32,
         'chan',
-        ('chan qua', 'chan the', 'de qua', 'nhat qua', 'buon te', 'khong vui', 'chang vui'),
+        ('chan vcl', 'chan vl', 'ez qua', 'ez vl', 'nhat nheo', 'chan qua', 'chan the', 'de qua', 'nhat qua', 'buon te', 'khong vui', 'chang vui'),
     ),
     (
         35,
@@ -228,6 +228,17 @@ def speech_sentiment_details(text, *, use_onnx=True):
     plain = normalize(text).rstrip('.,?!…').strip()
     if not plain or re.match(r'^(?:ban|may) co ', plain) or _NEUTRAL_CMD_RE.fullmatch(plain):
         return None
+    # Preserve Vietnamese distinctions before the accent-insensitive pass.
+    masked = re.sub(r'\b(?:mát rồi|ồn đấy|để qua|đá qua)\b', '…', text.casefold())
+    plain = normalize(masked).rstrip('.,?!…').strip()
+    # A lost piece or an opponent's mistake is a board fact. Keep explicit
+    # reactions elsewhere in the sentence, but do not infer mood from the fact.
+    filtered = re.sub(
+        r'\b(?:(?:bi|vua bi) (?:an|bat)|(?:cua )?(?:ban|may|doi thu|den) (?:chet|sai)|'
+        r'(?:bat|an) chet (?:con |quan )?(?:ma|phao|xe|tot|si|tuong))\b', '…', plain
+    )
+    factual = masked != text.casefold() or filtered != plain
+    plain = filtered
     hits = []
     for score, tag, phrases in _SENTIMENT_CUES:
         for phrase in phrases:
@@ -256,7 +267,7 @@ def speech_sentiment_details(text, *, use_onnx=True):
             'confidence': 0.85,
             'source': 'lexicon',
         }
-    if not use_onnx:
+    if factual or not use_onnx:
         return None
     try:
         from .text_emotion import get_text_emotion_classifier
@@ -325,6 +336,7 @@ class MoodWindow(ExpressionWindow):
         self.behavior_events = deque(maxlen=20)
         self.state_history = deque(maxlen=6)
         self.visual_details = deque(maxlen=40)
+        self.visual_time = float('-inf')
         self.last_visual_meta = {
             'backend': 'none',
             'label': 'khong_ro',
@@ -334,6 +346,9 @@ class MoodWindow(ExpressionWindow):
         }
 
     def add(self, label, now):
+        if not isfinite(now) or (self.samples and now < self.visual_time):
+            return
+        self.visual_time = now
         if self.visual_details and now - self.visual_details[-1][0] > 2:
             self.visual_details.clear()
         super().add(label, now)
@@ -341,7 +356,7 @@ class MoodWindow(ExpressionWindow):
 
     def add_visual_detail(self, detail, now):
         """Record continuous HSEmotion / MediaPipe blendshape telemetry alongside label."""
-        if not isinstance(detail, dict):
+        if not isinstance(detail, dict) or not isfinite(now) or (self.samples and now < self.visual_time):
             return
         label = str(detail.get('label', 'khong_ro'))
         try:
@@ -375,23 +390,23 @@ class MoodWindow(ExpressionWindow):
             )
         )
 
+    @staticmethod
+    def _signal(samples, score, now, tag, arousal, confidence):
+        if arousal is None:
+            arousal = _TAG_AROUSAL.get(tag, 0.0)
+        try:
+            now, score, arousal, confidence = map(float, (now, score, arousal, confidence))
+        except (ValueError, TypeError, OverflowError):
+            return
+        if not all(map(isfinite, (now, score, arousal, confidence))) or (samples and now < samples[-1][0]):
+            return
+        samples.append((now, clamp(score, 0, 100), str(tag), clamp(arousal, -1, 1), clamp(confidence, 0, 1)))
+
     def add_speech(self, score, now, tag='', *, arousal=None, confidence=0.82):
-        resolved_arousal = float(arousal) if arousal is not None else _TAG_AROUSAL.get(tag, 0.0)
-        self.speech_samples.append(
-            (
-                float(now),
-                clamp(float(score), 0, 100),
-                str(tag),
-                clamp(resolved_arousal, -1.0, 1.0),
-                float(confidence),
-            )
-        )
+        self._signal(self.speech_samples, score, now, tag, arousal, confidence)
 
     def add_prosody(self, score, now, tag='', *, arousal=None, confidence=0.75):
-        resolved_arousal = float(arousal) if arousal is not None else _TAG_AROUSAL.get(tag, 0.0)
-        self.prosody_samples.append(
-            (float(now), clamp(float(score), 0, 100), str(tag), clamp(resolved_arousal, -1.0, 1.0), float(confidence))
-        )
+        self._signal(self.prosody_samples, score, now, tag, arousal, confidence)
 
     def add_behavior(self, kind, now):
         self.behavior_events.append((float(now), str(kind)))
@@ -980,6 +995,12 @@ def save_profile(
     if not path:
         return
     target = Path(path)
+    try:
+        player_elo, rated_moves, solved, games_played, wins, losses, draws = map(
+            int, (player_elo, rated_moves, solved, games_played, wins, losses, draws)
+        )
+    except (TypeError, ValueError, OverflowError):
+        return
     payload = {
         'name': (name or '').strip()[:16],
         'player_elo': clamp(int(player_elo)),

@@ -61,7 +61,7 @@ class CameraPreview:
             frame, label, two_palms, hands = sample
             names = {
                 'vui': 'Vui',
-                'ngac_nhien': 'Hào hứng',
+                'ngac_nhien': 'Bất ngờ',
                 'tap_trung': 'Tập trung',
                 'binh_thuong': 'Bình thường',
                 'lo_lang': 'Lo lắng',

@@ -17,7 +17,7 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy
 from std_msgs.msg import Bool, String, UInt8MultiArray
 
 from .camera import frames
-from .face import ExpressionClassifier, StableExpression, UNKNOWN
+from .face import ExpressionClassifier, StableExpression
 from .speech import (
     AUDIO_BYTES, DEFAULT_ENERGY_THRESHOLD, SAMPLE_RATE, UtteranceBuffer, VietnameseSpeech,
     is_clipping,
@@ -104,7 +104,7 @@ class Sender(Node):
                     Path(self.get_parameter('model_dir').value) / 'gesture_recognizer.task')
             with closing(frames(index, self.stop, self.get_logger())) as stream:
                 for frame in stream:
-                    label = stable.update(self.classifier.classify(frame) if frame is not None else UNKNOWN)
+                    label = stable.update(self.classifier.classify(frame))
                     surrender, two_palms, hands = False, False, 0
                     if detector is not None:
                         surrender, two_palms, hands = detector.update(frame, self.classifier.nose_y)

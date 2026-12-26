@@ -356,7 +356,7 @@ def evaluate(fen, legal, elo=None, *, history=None):
 def candidates(scores, elo, *, variation=0):
     """Choose a narrow quality band before Gemini or the local player picks a move."""
     best = scores[0][1]
-    if elo == MAX_ELO or best < -90000:
+    if elo == MAX_ELO or best <= -90000:
         return [scores[0][0]]
     if elo >= 2100:
         return [move for move, value in scores if best - value <= (MAX_ELO - elo) / 25][:3]
