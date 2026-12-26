@@ -50,6 +50,7 @@ class Note:
 class Conversation:
     lines: deque = field(default_factory=lambda: deque(maxlen=100))
     sequence: int = 0
+    rejected: tuple = None
     reference: tuple = None
     options: tuple = None
     name: str = ''
@@ -481,6 +482,8 @@ class Match:
         self.partner.cancel()
         self.dialogue.sequence += 1
         self.feedback = ''
+        if action == 'reply' and value and value not in self.game.legal:
+            self.dialogue.rejected = self.command_version(), monotonic(), line
         self.notice(text, 'Bạn')
         self.log_debug('HEAR', f'{action}: {text[:52]}')
         # A speaker adjustment should leave the board conversation intact,
@@ -567,6 +570,9 @@ class Match:
             self.dialogue.name = value
             self.persist_profile()
         elif action == 'pause':
+            if self.quiz:
+                self.quiz = self.hint = None
+                self.epoch += 1
             if not self.paused:
                 self.paused = True
                 self.pause_started = monotonic()
@@ -1146,6 +1152,9 @@ class Match:
                 or (not note.shown and not self.live.commentary)
                 or monotonic() - note.when > 8
             ):
+                if note.invitation and not stale:
+                    self.offered = False
+                    self.last_conversation = now
                 self.partner.cancel()
             elif not self.live.origin and monotonic() >= note.when:
                 self.partner.cancel()

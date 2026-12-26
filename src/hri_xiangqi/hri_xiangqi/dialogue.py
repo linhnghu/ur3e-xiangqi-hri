@@ -7,11 +7,12 @@ Match.hear applies it, after the transport has checked turn freshness.
 import re
 from time import monotonic
 
+from hri_ur3e_sim.layout import NAMES
 from hri_live_voice.player import DISCUSSION, normalize
 
 from .coach import Puzzle, explain_illegal, reason, recall, recap
 from .game import CELL, squares
-from .speech import ask_source, classify, text_form
+from .speech import ask_source, classify, requested_pieces, text_form
 
 ACK = {
     'easy': 'Ừ, mình nương tay hơn chút cho thoải mái nhé.',
@@ -91,8 +92,13 @@ def introduction(text):
     if not parts:
         return None
     cue = normalize(match.group('cue'))
-    if cue in ('minh la', 'toi la') and normalize(parts[0]) in _NON_NAME_WORDS:
-        return None
+    if cue in ('minh la', 'toi la'):
+        if normalize(parts[0]) in _NON_NAME_WORDS or not all(w.istitle() for w in parts):
+            return None
+        if normalize(' '.join(parts)) in {
+            'ky su', 'bac si', 'lap trinh vien', 'giao vien', 'con gai', 'con trai', 'fan co tuong', 'khach',
+        }:
+            return None
     if len(parts) > 1 and any(normalize(w) in ('dang', 'bi', 'thay', 'vui', 'buon', 'nguoi') for w in parts):
         return None
     return ' '.join(w.capitalize() for w in parts)
@@ -141,7 +147,13 @@ def local_reply(match, plain):
         'the co sao roi',
     ):
         return recap(game)
-    if plain in ('ti so', 'ty so', 'ti so bao nhieu', 'ai dang dan', 'ty so the nao'):
+    if plain == 'ai thang':
+        return {'red': 'Bạn thắng ván này.', 'black': 'Mây thắng ván này.',
+                'draw': 'Ván này hòa.'}.get(game.result, 'Ván này chưa kết thúc.')
+    if plain in ('tai sao khong di duoc', 'vi sao khong di duoc', 'sao khong di duoc'):
+        last = recent(match.dialogue.rejected, match.command_version(), ttl=120)
+        return last or 'Bạn muốn hỏi nước đi nào?'
+    if plain in ('ty so bao nhieu', 'ti so', 'ty so', 'ti so bao nhieu', 'ai dang dan', 'ty so the nao'):
         s = match.score
         return f'Bạn thắng {s["red"]} ván, mình thắng {s["black"]} ván, hòa {s["draw"]} ván.'
     if plain in (
@@ -183,13 +195,15 @@ def puzzle_response(match, text, action, value):
     game, puzzle = match.game, match.quiz
     if action in ('clean', 'reset', 'surrender_reset'):
         return None
-    if action in ('leave_quiz', 'cancel'):
+    raw = re.sub(r'^may oi[.!…]* *| may oi$', '', text_form(text))
+    if raw in ('chiu', 'bo tay'):
+        action = 'reveal'
+    if action in ('leave_quiz', 'cancel', 'resume'):
         return 'leave_quiz', None, 'Quay lại ván cờ nhé. Vẫn là lượt bạn.'
     if action == 'hint':
         return 'reply', None, puzzle.clue(game)
     if action == 'reveal':
         return 'reveal', puzzle.source + puzzle.answers[0], puzzle.answer(game)
-    raw = text_form(text)
     guess = re.fullmatch(
         rf'(?:(?:minh doan|la|chon|o|an|sang|den|tai) )*({CELL})(?: nhe| nha| a| dung khong| phai khong)?',
         raw,
@@ -198,7 +212,12 @@ def puzzle_response(match, text, action, value):
         cell = guess[1]
     elif action == 'move' and value and squares(value)[0] == puzzle.source:
         cell = squares(value)[1]
-    elif action in ('move', 'reference', 'undo', 'which', 'surrender'):
+    elif action == 'which':
+        destinations = {squares(m)[1] for m in value if squares(m)[0] == puzzle.source}
+        if len(destinations) != 1:
+            return 'reply', None, puzzle.question(game)
+        cell = destinations.pop()
+    elif action in ('move', 'reference', 'undo', 'surrender'):
         return 'reply', None, 'Mình đang đố thôi. Nói “Thôi đố” để chơi tiếp nhé.'
     else:
         return
@@ -215,6 +234,8 @@ def interpret(match, text, *, spoken=False):
     if invitation and action == 'chat':
         answer = normalize(text).rstrip('.!…')
         if answer in (
+            'u duoc',
+            'ok nhe',
             'u',
             'um',
             'co',
@@ -231,6 +252,7 @@ def interpret(match, text, *, spoken=False):
         ):
             action = invitation
         elif re.fullmatch(r'(?:thoi )?khong can(?: dau)?(?: nhe| nha)?', answer) or answer in (
+            'k can dau',
             'khong',
             'thoi khoi',
             'de minh tu nghi',
@@ -308,6 +330,8 @@ def interpret(match, text, *, spoken=False):
         )
     if action == 'quiz':
         puzzle = Puzzle.create(game, match.quiz_index)
+        if not puzzle:
+            return 'reply', None, 'Không còn nước đi để đố.'
         return action, puzzle, puzzle.question(game)
     if action == 'which':
         return action, value, ask_source(game, value)
@@ -318,12 +342,22 @@ def interpret(match, text, *, spoken=False):
         action = 'move'
     if action == 'move':
         if value not in game.legal:
-            return 'reply', None, explain_illegal(game, value)
+            named = re.search(rf'\b(\w+) (?:o |tu )?({CELL})\b', text_form(text))
+            if named and not value:
+                piece = game.board.get(named[2])
+                kinds = requested_pieces(named[1], text, spoken=spoken)
+                if piece and kinds and piece.upper() not in [k.translate(str.maketrans('HE','NB')) for k in kinds]:
+                    return 'reply', None, f'Quân ở {named[2]} đang là {NAMES[piece.upper()]}. Bạn chọn lại nhé.'
+            return 'reply', value, explain_illegal(game, value)
         a, b = squares(value)
         return action, value, f'Từ {a} sang {b} nhé!'
     if action in ('undo', 'retry'):
         if action == 'retry' and match.can_recover:
             return action, None, 'Để mình kiểm tra lại tay máy và vị trí các quân nhé.'
+        if action == 'undo' and game.result:
+            return 'reply', None, 'Ván đã kết thúc nên không thể hoàn tác. Bạn có thể bắt đầu ván mới.'
+        if match.busy and not match.arm:
+            return 'reply', None, 'Chờ Mây tính xong nước này nhé.'
         if match.busy or not match.synced:
             return 'reply', None, 'Mình chờ tay máy xong đã nhé.'
         if action == 'undo' and (not game.turns or game.result):

@@ -97,7 +97,7 @@ class Puzzle:
             for src, cells in sorted(moves.items(), key=lambda item: game.board[item[0]] != 'N')
             if src not in captures
         ]
-        return tasks[index % len(tasks)]
+        return tasks[index % len(tasks)] if tasks else None
 
     def question(self, game):
         goal = 'ăn được quân ở ô nào' if self.capture else 'đi được tới ô nào'
@@ -343,7 +343,7 @@ def story_summary(game):
         mover = 'Người chơi (Đỏ)' if game.turns[-1].red else 'Mây (Đen)'
         taken = TILES[game.turns[-1].steps[0].tile].upper()
         parts.append(f'{mover} vừa ăn {NAMES[taken]}')
-    summary = ', '.join(parts)
+    summary = ', '.join(parts) or f'Sau {len(game.turns)} nước, nước gần nhất là {game.turns[-1].label}.'
     if len(summary) > 118:
         summary = summary[:115].rstrip(' ,') + '…'
     return summary
@@ -461,6 +461,14 @@ def explain_illegal(game, move):
         blocker = screen(game, src, dst)
         if blocker:
             return f'Xe ở {src} bị quân ở {blocker} cản đường, chưa đi tới {dst} được.'
+    elif piece in ('K', 'A') and not ('D' <= dst[0] <= 'F' and 1 <= r2 <= 3):
+        return f'{NAMES[piece]} không được ra ngoài cung.'
+    elif piece == 'K' and df and dr:
+        return 'Tướng chỉ đi ngang hoặc dọc một ô, không đi chéo.'
+    elif piece == 'C' and not target:
+        blocker = screen(game, src, dst)
+        if blocker:
+            return f'Pháo ở {src} bị cản ở {blocker}. Chỉ khi ăn quân mới được nhảy qua ngòi.'
     elif piece == 'C' and target:
         between = _count_between(game.board, src, dst)
         if between is not None and between != 1:
@@ -471,12 +479,16 @@ def explain_illegal(game, move):
             return f'Mã ở {src} đang bị cản chân ở {leg} nên chưa nhảy sang {dst} được.'
     elif piece == 'B' and df == 2 and dr == 2 and r2 > 5:
         return 'Tượng chỉ đi chéo hai ô bên phần sân nhà, không qua sông được đâu.'
+    elif piece == 'B' and df == dr == 2:
+        eye = f'{chr((f1 + f2) // 2)}{(r1 + r2) // 2}'
+        if eye in game.board:
+            return f'Tượng ở {src} bị cản mắt tại {eye}.'
     if game.check or rules.gives_check(VARIANT, game.fen, []):
         return 'Đi nước đó thì Tướng Đỏ vẫn đang bị chiếu mất rồi, bạn thử che hoặc chạy Tướng xem.'
     # Check if the geometry itself is valid but the move exposes the King or facing generals.
     if (
         (piece == 'R' and _count_between(game.board, src, dst) == 0)
-        or (piece == 'C' and not target and _count_between(game.board, src, dst) == 0)
+        or (piece == 'C' and _count_between(game.board, src, dst) == int(bool(target)))
         or (piece == 'N' and ((df == 2 and dr == 1) or (df == 1 and dr == 2)))
         or (piece == 'B' and df == 2 and dr == 2 and r2 <= 5 and f'{chr((f1 + f2) // 2)}{(r1 + r2) // 2}' not in game.board)
         or (piece == 'P' and ((r2 - r1 == 1 and df == 0) or (r1 >= 6 and r2 == r1 and df == 1)))

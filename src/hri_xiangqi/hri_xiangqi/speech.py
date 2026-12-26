@@ -312,13 +312,10 @@ def _mentioned_moves(game, text):
         r'\b(xe|ma|phao|tot|chot|tuong|voi|si) ?([1-9]) (tien|tan|len|binh|ngang|thoai|lui) ?([1-9])\b',
         words,
     ):
-        kind = requested_piece(piece, text)
-        if not kind:
-            continue
-        key = kind + file_num + DIRECTION[direction] + step
-        move = notation.get(key)
-        if move and move in game.legal:
-            found.add(move)
+        moves = {notation.get(kind + file_num + DIRECTION[direction] + step)
+                 for kind in requested_pieces(piece, text)}
+        if len(moves.intersection(game.legal)) == 1:
+            found.update(moves.intersection(game.legal))
     return found
 
 
@@ -467,6 +464,9 @@ def classify(text, game, *, spoken=False, choices=()):
     plain = normalize(re.sub(r'\bxê\b', 'c', cleaned, flags=re.IGNORECASE)).rstrip('.,?!…')
     # Live may punctuate the wake phrase as a separate sentence.
     plain = re.sub(r'^may oi[.!?…]+\s*', 'may oi ', plain)
+    plain = re.sub(r' may oi$', '', plain)
+    if spoken:
+        plain = re.sub(r'(?<=\d)\.\s+(?=binh |tien |thoai |sang |an |bat |den )', ' ', plain)
     level = level_request(plain, '?' in text)
     if level:
         return level, None
@@ -520,13 +520,14 @@ def classify(text, game, *, spoken=False, choices=()):
     if raw in (
         'thoi do',
         'thoat cau do',
+        'thoat do',
         'dung do',
         'quay lai van co',
         'choi tiep',
         'thoi khong do nua',
     ):
         return 'leave_quiz', None
-    if raw in ('dap an', 'xem dap an', 'bo qua', 'minh chiu', 'cho xem dap an'):
+    if raw in ('noi dap an', 'dap an la gi', 'dap an', 'xem dap an', 'bo qua', 'minh chiu', 'cho xem dap an'):
         return 'reveal', None
     if raw in ('it noi thoi', 'tat binh luan', 'yen lang mot chut', 'de minh suy nghi'):
         return 'quiet', True
@@ -534,6 +535,7 @@ def classify(text, game, *, spoken=False, choices=()):
         return 'quiet', False
     if raw in (
         'lam huan luyen vien',
+        'che do huan luyen vien',
         'lam thay',
         'chi minh choi',
         'vua choi vua chi minh',
@@ -644,6 +646,9 @@ def classify(text, game, *, spoken=False, choices=()):
         text.casefold(),
     ):
         raw = re.sub(r'\b(xe|ma|phao|tot|chot|tuong|voi|si) sau\b', r'\1 hau', raw, count=1)
+    raw = re.sub(r'\bngua\b', 'ma', raw)
+    raw = re.sub(r'\b(?:xoi|dop|bat)\b', 'an', raw)
+    raw = re.sub(r'^p([1-9]) b([1-9])$', r'phao \1 binh \2', raw)
     # Parse traditional Vietnamese notation before coordinate commands.
     words = ' '.join({**NUMBERS, 'tu': '4'}.get(w, w) for w in raw.split())
     tandem = re.fullmatch(
@@ -850,7 +855,7 @@ def classify(text, game, *, spoken=False, choices=()):
             return 'clarify', None
         if source and dst != 'giua':
             move = source + dst
-            if move in game.legal and game.board[source] not in candidate_kinds:
+            if game.board.get(source) and game.board[source].upper() not in candidate_kinds:
                 return 'move', None
             return 'move', move
         by_kind = []
