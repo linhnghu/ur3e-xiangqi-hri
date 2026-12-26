@@ -19,6 +19,7 @@ class Selection:
     future: Future
     timeout: float
     deadline: float = 0
+    sent: bool = False
 
 
 class LiveSession:
@@ -34,6 +35,7 @@ class LiveSession:
         self.queue = deque()
         self.selection = None
         self.request_id = 0
+        self.turn_id = 0
         self.wake_on_input = False
         self.connected_at = None
         self.reset_turn()
@@ -117,7 +119,10 @@ class LiveSession:
         if not self.ready:
             return False
         # Keep a message within PIPE_BUF. Never block camera or robot polling.
-        packet = (json.dumps({'kind': kind, 'value': value}, ensure_ascii=False) + '\n').encode()
+        data = {'kind': kind, 'value': value}
+        if kind in ('text', 'recall', 'react', 'cut'):
+            data['turn'] = self.turn_id
+        packet = (json.dumps(data, ensure_ascii=False) + '\n').encode()
         try:
             if len(packet) <= 4096 and self.process.stdin.write(packet) == len(packet):
                 return True
@@ -128,22 +133,26 @@ class LiveSession:
 
     def poll_selection(self):
         selection = self.selection
-        if not selection or not self.ready:
+        if not selection:
             return
+        now = monotonic()
+        if not selection.deadline:
+            selection.deadline = now + selection.timeout
         if selection.future.done():
             self.selection = None
-        elif not selection.deadline:
-            selection.deadline = monotonic() + selection.timeout + 1
-            self.send(
-                'choose',
-                {
-                    'request': selection.request,
-                    'position': selection.position,
-                    'timeout': selection.timeout,
-                },
-            )
-        elif monotonic() >= selection.deadline:
-            self.decision({'request': selection.request, 'error': 'timeout'})
+        elif now >= selection.deadline:
+            if selection.sent:
+                self.decision({'request': selection.request, 'error': 'timeout'})
+            else:
+                self.selection = None
+                selection.future.set_exception(ValueError('Không kết nối được Gemini Live.'))
+        elif self.ready and not selection.sent:
+            selection.sent = True
+            self.send('choose', {
+                'request': selection.request,
+                'position': selection.position,
+                'timeout': selection.deadline - now,
+            })
 
     def decision(self, result):
         selection = self.selection
@@ -183,8 +192,16 @@ class LiveSession:
             if chunk:
                 *lines, self.buffer = (self.buffer + chunk).split(b'\n')
                 for raw in lines:
-                    msg = json.loads(raw)
-                    self.event(msg['event'], msg['text'])
+                    try:
+                        msg = json.loads(raw)
+                    except ValueError:
+                        continue
+                    if not isinstance(msg, dict) or not isinstance(msg.get('event'), str):
+                        continue
+                    event, text = msg['event'], msg.get('text', '')
+                    if event in ('input', 'output', 'error', 'speaker_echo') and not isinstance(text, str):
+                        continue
+                    self.event(event, text)
                     if self.process is not proc:
                         return
             if chunk == b'':
@@ -197,6 +214,7 @@ class LiveSession:
             self.stop('Không đọc được dữ liệu Gemini Live.')
 
     def begin(self):
+        self.turn_id += 1
         self.origin = self.solo.command_version(), self.solo.dialogue.sequence
         self.started = monotonic()
 
@@ -213,12 +231,27 @@ class LiveSession:
         self.reset_turn()
         if replacement:
             # Open the next turn only after the worker has closed the muted one.
-            self.ask(replacement)
+            if isinstance(replacement, str):
+                self.ask(replacement)
+            else:
+                version, callback = replacement
+                if version == (self.solo.command_version(), self.solo.dialogue.sequence):
+                    callback()
+
+    def defer_line(self, callback):
+        if not self.origin:
+            return False
+        self.cut()
+        if not isinstance(self.replacement, str):
+            self.replacement = ((self.solo.command_version(), self.solo.dialogue.sequence), callback)
+        return True
 
     def announce(self, line, *, shown=False):
         if not self.sound:
             if not shown:
                 self.solo.dialogue.lines.append(('Mây', line))
+            return
+        if self.defer_line(lambda: self.announce(line, shown=shown)):
             return
         self.begin()
         self.shown = shown
@@ -230,6 +263,8 @@ class LiveSession:
         """Let Gemini 4 Live phrase a short, natural reaction to a confirmed board event."""
         if not self.sound:
             self.solo.dialogue.lines.append(('Mây', fallback_line))
+            return
+        if self.defer_line(lambda: self.react(fact, fallback_line, tone, actor)):
             return
         self.begin()
         self.shown = False
@@ -286,6 +321,8 @@ class LiveSession:
 
     def event(self, event, text=''):
         solo = self.solo
+        if event in ('end', 'interrupted') and type(text) is int and text != self.turn_id:
+            return
         if event == 'decision':
             self.decision(text)
         elif event == 'ready':
@@ -306,9 +343,15 @@ class LiveSession:
             if event == 'end':
                 self.resume()
             elif event in ('read_board', 'check_input'):
-                self.send('board', {'status': 'interrupted'})
+                status = {'status': 'interrupted'}
+                if type(text) is int:
+                    status['_inspection'] = text
+                self.send('board', status)
         elif event in ('read_board', 'check_input'):
-            self.send('board', self.board())
+            board = self.board()
+            if type(text) is int:
+                board['_inspection'] = text
+            self.send('board', board)
         elif event in ('input', 'output'):
             if not self.origin:
                 self.begin()
@@ -326,7 +369,7 @@ class LiveSession:
                     solo.partner.last_spoken = monotonic()
                 elif self.question and not self.automatic and not self.readback:
                     self.remember(self.question, self.output)
-        elif event == 'input_end' and self.input and not self.question and not self.readback:
+        elif event == 'input_end' and self.input.strip() and not self.question and not self.readback:
             # A completed tool turn can precede the spoken answer.
             shown = self.finish()
             self.begin()

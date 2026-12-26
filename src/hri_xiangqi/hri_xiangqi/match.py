@@ -1,6 +1,7 @@
 """One local game. Commit a turn only after all of its transfers succeed."""
 
 import json
+import re
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -472,7 +473,7 @@ class Match:
         text = text.strip()
         if not text:
             return
-        if len(text) > 300 or any(prefix in text.lower() for prefix in ('sk-', 'aq.ab', 'aiza')):
+        if len(text) > 300 or re.search(r'sk-|aq\.ab|aiza[\w-]{8,}', text, re.I):
             self.feedback = 'Tin nhắn quá dài hoặc chứa khóa truy cập.'
             return
         action, value, line = ('chat', text, '') if chat else self.interpret(text, spoken=from_live)

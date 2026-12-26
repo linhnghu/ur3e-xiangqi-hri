@@ -100,6 +100,21 @@ async def receive(session, check, controller=None, playback=None, state=None):
     tool_pending = False
     interrupted = False
 
+    def close_turn(event):
+        # The SDK can finish a cut after the next command is already active.
+        old = controller.muted_turn
+        turn = controller.cut_id if old else controller.turn_id
+        if not (old and controller.active):
+            controller.active = False
+            controller.end_playback()
+            controller.turn_id = None
+        controller.muted_turn = False
+        controller.cut_id = None
+        if turn is None:
+            emit(event)
+        else:
+            emit(event, turn)
+
     async def play(data):
         nonlocal player
         if not data or check or (controller and (not controller.sound or controller.muted_turn)):
@@ -150,10 +165,7 @@ async def receive(session, check, controller=None, playback=None, state=None):
                     tool_pending = False
                     interrupted = True
                     if controller:
-                        controller.active = False
-                        controller.muted_turn = False
-                        controller.end_playback()
-                        emit('interrupted')
+                        close_turn('interrupted')
                     continue
                 if controller and content.input_transcription and content.input_transcription.text:
                     interrupted = False
@@ -164,10 +176,8 @@ async def receive(session, check, controller=None, playback=None, state=None):
                     # cut closes the old turn. A subsequent text command may
                     # already have reopened active for the following reply.
                     if content.turn_complete:
-                        controller.end_playback()
-                        controller.muted_turn = False
                         tool_pending = False
-                        emit('end')
+                        close_turn('end')
                     continue
                 if controller and not controller.active:
                     # A delayed response to a tool can follow an already-complete
@@ -223,10 +233,7 @@ async def receive(session, check, controller=None, playback=None, state=None):
                     elif not tool_pending:
                         if controller.echo and not controller.announced and not controller.muted_turn:
                             emit('output', controller.echo)
-                        controller.end_playback()
-                        controller.active = False
-                        controller.muted_turn = False
-                        emit('end')
+                        close_turn('end')
                     tool_pending = False
             if check:
                 if not total:

@@ -232,6 +232,8 @@ class LiveController:
         self.player = None
         self.playback = None
         self.board_reply = None
+        self.inspection = 0
+        self.turn_id = self.cut_id = None
         self.reader = None
         self.transport = None
         self.muted_turn = False
@@ -321,8 +323,11 @@ class LiveController:
                 emit('ready')
             while line := await self.reader.readline():
                 msg = json.loads(line)
+                if msg['kind'] in ('recall', 'react', 'text'):
+                    self.turn_id = msg.get('turn')
                 if msg['kind'] == 'board':
-                    if self.board_reply is not None and not self.board_reply.done():
+                    if (msg['value'].pop('_inspection', None) == self.inspection
+                            and self.board_reply is not None and not self.board_reply.done()):
                         self.board_reply.set_result(msg['value'])
                 elif msg['kind'] == 'choose':
                     if decision and not decision.done():
@@ -333,6 +338,7 @@ class LiveController:
                     if not self.sound:
                         self.silence()
                 elif msg['kind'] == 'cut':
+                    self.cut_id = msg.get('turn')
                     self.muted_turn = self.muted_turn or self.active
                     self.active = False
                     self.silence()
@@ -386,8 +392,16 @@ class LiveController:
 
     async def inspect_turn(self, event):
         self.board_reply = asyncio.get_running_loop().create_future()
-        emit(event)
-        result = await asyncio.wait_for(self.board_reply, timeout=3)
+        self.inspection += 1
+        emit(event, self.inspection)
+        try:
+            result = await asyncio.wait_for(self.board_reply, timeout=3)
+        except asyncio.TimeoutError:
+            self.clear_echo()
+            self.checked = True
+            return {'error': 'Chưa đọc được bàn cờ. Không suy đoán nước đi.'}
+        finally:
+            self.board_reply = None
         self.echo = result.get('say_exactly', '')
         if self.wait_for_tool:
             self.transcript = ''

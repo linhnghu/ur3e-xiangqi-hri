@@ -329,6 +329,8 @@ def interpret(match, text, *, spoken=False):
         if action == 'undo' and (not game.turns or game.result):
             return 'reply', None, 'Chưa có lượt để hoàn tác.'
         if action == 'retry' and (game.red or game.result):
+            if not game.result and not match.offline and not match.live.process:
+                return 'retry', None, 'Mình kết nối lại Live nhé.'
             return 'reply', None, 'Lúc này chưa dùng lệnh đó được.'
     if action in ('surrender', 'clean', 'reset', 'surrender_reset'):
         if match.pending or not match.synced:

@@ -133,3 +133,10 @@ def test_burst_retains_current_audio(guard, frames):
     for offset in range(0, len(ref), 640):
         assert playback.filter_mic(pcm(ref[offset:offset+640] * 0.25)) == bytes(1280)
         clock[0] += 0.04
+
+
+def test_incomplete_mic_sample(guard):
+    playback, clock = guard
+    playback.played(samples(20, 10)[0])
+    clock[0] += 0.08
+    assert playback.filter_mic(b"x") == b"x"

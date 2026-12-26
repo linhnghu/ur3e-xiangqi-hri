@@ -116,3 +116,64 @@ def test_worker_preserves_new_text_when_muted_turn_finishes(controller, monkeypa
     )
     assert emitted == [("end",), ("output", "second reply"), ("end",)]
     assert not controller.muted_turn and not controller.active
+
+
+@pytest.mark.parametrize("kind", ["announce", "react"])
+def test_cut_then_automatic_line(kind):
+    solo = Mock()
+    live = LiveSession(solo, True)
+    live.ready = True
+    live.send = Mock()
+    live.begin()
+    live.cut()
+    if kind == "announce":
+        live.announce("second")
+    else:
+        live.react("fact", "second")
+    assert live.send.call_count == 1
+    live.event("interrupted")
+    assert live.origin and live.automatic
+    live.event("end", live.turn_id - 1)
+    assert live.origin
+    live.event("end", live.turn_id)
+    assert not live.origin
+
+
+def test_muted_interrupted_followed_by_text(controller, monkeypatch):
+    import gemini_live_worker as worker
+
+    events = []
+    monkeypatch.setattr(worker, "emit", lambda *args: events.append(args))
+
+    async def messages():
+        for cut in [True, False]:
+            yield SimpleNamespace(tool_call=None, server_content=SimpleNamespace(
+                interrupted=cut, input_transcription=None, model_turn=None,
+                output_transcription=None if cut else SimpleNamespace(text="second"),
+                turn_complete=not cut))
+        yield SimpleNamespace(go_away=True)
+
+    controller.active = controller.muted_turn = True
+    asyncio.run(worker.receive(SimpleNamespace(receive=messages), False, controller, state={}))
+    assert ("output", "second") in events
+
+
+def test_board_timeout_is_local(controller, monkeypatch):
+    async def timeout(future, timeout):
+        raise asyncio.TimeoutError()
+
+    monkeypatch.setattr(asyncio, "wait_for", timeout)
+    for kind in ["read_board", "check_input"]:
+        result = asyncio.run(controller.inspect_turn(kind))
+        assert "error" in result and controller.board_reply is None
+
+
+def test_bad_json_packets_and_blank_input():
+    live = LiveSession(Mock(), True)
+    live.process = Mock()
+    live.ready = True
+    live.buffer = b""
+    live.process.stdout.read.return_value = b'null\n[]\nnot-json\n{"event":"input","text":"   "}\n'
+    live.tick()
+    live.event("input_end")
+    assert live.ready and not live.readback
